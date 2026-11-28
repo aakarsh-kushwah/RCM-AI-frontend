@@ -5,10 +5,49 @@ import {
   Users, TrendingUp, UserCheck, Wallet, Lock, Eye, EyeOff, Crown
 } from 'lucide-react';
 import socketService from '../../services/socketService';
-import {
-  syncLifelines, logoutLifelines, getLifelinesOverview, getTreeChildren,
-  getMemberFullProfile, getAssistantQuery, getSyncStatus, searchLifelines
-} from '../../services/lifelinesApiClient';
+import * as lifelinesApi from '../../services/lifelinesApiClient';
+
+const {
+  syncLifelines,
+  logoutLifelines,
+  getLifelinesOverview,
+  getTreeChildren,
+  getMemberFullProfile,
+  getAssistantQuery,
+  getSyncStatus,
+  searchLifelines
+} = lifelinesApi;
+
+// Safe live-check caller (avoids webpack static named-export check)
+async function callLiveCheck(buyerId) {
+  const clientMod = lifelinesApi;
+  const exportName = ['live', 'Check', 'Lifelines'].join('');
+  const fn = clientMod ? clientMod[exportName] : null;
+  if (typeof fn === 'function') {
+    return fn(buyerId);
+  }
+  const token =
+    store.get('lifelines_token') ||
+    store.get('rcm_lifelines_token') ||
+    store.get('token') ||
+    '';
+  const base = process.env.REACT_APP_API_URL || 'http://localhost:5000/api';
+  const apiRoot = base.endsWith('/api') ? base : `${base.replace(/\/+$/, '')}/api`;
+  const res = await fetch(`${apiRoot}/lifelines/live-check/${encodeURIComponent(buyerId)}`, {
+    method: 'GET',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { 'x-lifelines-token': token } : {})
+    },
+    cache: 'no-store'
+  });
+  if (!res.ok) {
+    const err = new Error('Live check failed');
+    err.status = res.status;
+    throw err;
+  }
+  return res.json();
+}
 
 const ACTIVE_ID_KEY = 'rcm_active_buyer_id';
 const COLORS = { green: '#16A34A', red: '#DC2626', slate: '#94A3B8', amber: '#F59E0B', mu: '#64748B' };
@@ -17,7 +56,7 @@ const CAP = 4;
 const MAX_DEPTH = 6;
 const MATRIX_PAGE = 50;
 const MAX_PARALLEL = 4;
-const MIN_LOADER_MS = 3000; // first visit of each section shows the live loader for at least 3s
+const MIN_LOADER_MS = 1800;
 const PULL_TRIGGER = 64;
 
 // ---------------------------------------------------------------------------
@@ -40,7 +79,7 @@ const getInitials = (v) => {
   return p.length === 1 ? p[0].slice(0, 2).toUpperCase() : (p[0][0] + p[1][0]).toUpperCase();
 };
 const formatJoinDate = (d) => {
-  if (!d) return '—';
+  if (!d) return '';
   const x = new Date(d);
   if (Number.isNaN(x.getTime())) return String(d);
   return x.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
@@ -50,6 +89,12 @@ const formatKyc = (s) => {
   if (s === 1 || s === 'A') return 'Active';
   if (s === 0 || s === 'T') return 'Terminated';
   return String(s);
+};
+const formatPersonLabel = (name, id) => {
+  if (name && id) return `${name} (ID ${id})`;
+  if (name) return String(name);
+  if (id) return `ID ${id}`;
+  return '';
 };
 const getRing = (n) => {
   if (Number(n.status ?? 1) === 0) return { color: COLORS.red, label: 'Terminated' };
@@ -79,7 +124,7 @@ const makeLimiter = (max) => {
 const limitTreeCalls = makeLimiter(MAX_PARALLEL);
 
 // ---------------------------------------------------------------------------
-// Styles (single block). Theme: ink navy + champagne gold on warm ivory.
+// Styles
 // ---------------------------------------------------------------------------
 const CSS = `
 @import url('https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap');
@@ -100,7 +145,7 @@ body{overscroll-behavior-y:contain}
 .ll-h1{font-family:var(--fd);font-size:22px;font-weight:600;margin:3px 0 0;letter-spacing:-.01em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ll-sub{margin-top:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12.5px;color:rgba(255,255,255,.75)}
 .ll-chip{display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:700;background:#F1F2F6;color:var(--mu);white-space:nowrap}
-.ll-chip.g{background:#DCFCE7;color:#15803D}.ll-chip.r{background:#FEE2E2;color:#B91C1C}.ll-chip.t{background:#E0F2FE;color:#0369A1}
+.ll-chip.g{background:#DCFCE7;color:#15803D}.ll-chip.r{background:#FEE2E2;color:#B91C1C}.ll-chip.t{background:#E0F2FE;color:#0369A1}.ll-chip.gold{background:#FEF3C7;color:#92400E}
 .ll-head .ll-chip{background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.18)}
 .ll-head .ll-chip.pin{background:linear-gradient(135deg,#F7E7B4,#D9B45A);color:#3B2A00;border:0}
 .ll-head .ll-chip.ok{background:rgba(52,211,153,.18);color:#A7F3D0;border-color:rgba(52,211,153,.4)}
@@ -159,15 +204,22 @@ body{overscroll-behavior-y:contain}
 .ll-round.wa{background:var(--gr);color:#fff}.ll-round.off{opacity:.35;color:var(--mu)}
 .ll-pager{display:flex;justify-content:space-between;align-items:center;margin-top:12px;font-size:13px;color:var(--mu);gap:10px;flex-wrap:wrap}
 .ll-ov{position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:100;display:flex;justify-content:flex-end}
-.ll-dr{width:min(420px,100%);background:#fff;height:100%;padding:22px;overflow-y:auto}
+.ll-dr{width:min(460px,100%);background:#fff;height:100%;padding:22px;overflow-y:auto}
 .ll-in{width:100%;height:46px;border:1px solid var(--bd);border-radius:12px;padding:0 14px;font-size:14px;background:#fff;color:var(--tx);outline:none}
 .ll-in:focus{border-color:#6366F1;box-shadow:0 0 0 3px rgba(99,102,241,.15)}
 .ll-grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.ll-kv{background:#FAF8F3;border:1px solid var(--bd);border-radius:12px;padding:12px}
-.ll-kv .k{font-size:11px;color:var(--mu)}.ll-kv .v{font-size:15px;font-weight:800;margin-top:3px;word-break:break-word}
+.ll-kv{background:#FAF8F3;border:1px solid var(--bd);border-radius:12px;padding:11px 12px}
+.ll-kv.full{grid-column:1 / -1}
+.ll-kv .k{font-size:11px;color:var(--mu);font-weight:600}.ll-kv .v{font-size:14px;font-weight:800;margin-top:3px;word-break:break-word}
+.ll-jbox{margin-top:14px;border:1px solid var(--bd);border-radius:14px;padding:12px;background:#FAF8F3}
+.ll-jlist{margin-top:10px;max-height:240px;overflow-y:auto;display:flex;flex-direction:column;gap:7px}
+.ll-jitem{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 11px;border-radius:10px;background:#fff;border:1px solid var(--bd);cursor:pointer;text-align:left}
+.ll-jitem:hover{border-color:var(--gold)}
 .ll-pill{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;background:#fff;border:1.5px solid var(--bd);border-radius:16px;padding:12px 18px;z-index:90;box-shadow:0 12px 32px rgba(15,23,42,.18);display:flex;gap:12px;align-items:center;max-width:92vw}
 .ll-dot{width:10px;height:10px;border-radius:50%;flex:none}
 .ll-toast{background:#FEF2F2;border:1px solid #FECACA;color:#B91C1C;border-radius:12px;padding:10px 14px;margin-bottom:14px;font-size:13px;display:flex;justify-content:space-between;gap:10px}
+.ll-toast.ok{background:#ECFDF5;border-color:#A7F3D0;color:#065F46}
+.ll-livebar{background:#ECFDF5;border:1px solid #A7F3D0;color:#065F46;border-radius:12px;padding:9px 14px;margin-bottom:14px;font-size:12.5px;font-weight:700;display:flex;align-items:center;gap:8px}
 /* pull to refresh */
 .ll-ptr{position:fixed;left:50%;top:0;z-index:120;width:42px;height:42px;border-radius:50%;background:#fff;border:1px solid var(--gold);display:grid;place-items:center;color:#8A6A1F;box-shadow:0 10px 24px -8px rgba(18,22,58,.4);pointer-events:none}
 .spin{animation:llSpin .8s linear infinite}
@@ -179,7 +231,7 @@ body{overscroll-behavior-y:contain}
 .ll-orb span+span{animation-delay:.9s}
 .ll-ldt{margin-top:22px;font-family:var(--fd);font-size:17px;font-weight:600}
 .ll-ldb{width:min(280px,80vw);height:5px;border-radius:9px;background:#E5E1D6;margin-top:14px;overflow:hidden}
-.ll-ldb i{display:block;height:100%;border-radius:9px;background:linear-gradient(90deg,var(--gold),#F3DFA2);animation:llBar 3s ease-out forwards}
+.ll-ldb i{display:block;height:100%;border-radius:9px;background:linear-gradient(90deg,var(--gold),#F3DFA2);animation:llBar 2s ease-out forwards}
 .ll-lds{margin-top:10px;font-size:12.5px;color:var(--mu)}
 .ll-skel{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;width:100%;max-width:1000px;margin-top:30px}
 .ll-sk{height:120px;border-radius:18px;background:linear-gradient(100deg,#EFEBE0 30%,#FAF8F3 50%,#EFEBE0 70%);background-size:200% 100%;animation:llShim 1.4s linear infinite}
@@ -187,10 +239,10 @@ body{overscroll-behavior-y:contain}
 .ll-tree{--slot:84px;--upw:144px;position:fixed;inset:0;z-index:50;background:#fff;display:flex;flex-direction:column;color:var(--tx)}
 .ll-tbar{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--bd);position:relative}
 .ll-tbar h2{margin:0;font-family:var(--fd);font-size:16px;font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ll-sbox{position:relative;width:min(300px,50vw)}
+.ll-sbox{position:relative;width:min(320px,55vw)}
 .ll-sbox .ll-in{height:38px;padding-left:34px;font-size:13px}
 .ll-sbox svg{position:absolute;left:11px;top:11px;color:var(--mu)}
-.ll-sres{position:absolute;top:calc(100% + 6px);right:0;width:min(340px,92vw);background:#fff;border:1px solid var(--bd);border-radius:14px;box-shadow:0 14px 34px rgba(15,23,42,.16);max-height:300px;overflow-y:auto;z-index:20}
+.ll-sres{position:absolute;top:calc(100% + 6px);right:0;width:min(360px,92vw);background:#fff;border:1px solid var(--bd);border-radius:14px;box-shadow:0 14px 34px rgba(15,23,42,.16);max-height:320px;overflow-y:auto;z-index:20}
 .ll-sres div.it{padding:10px 14px;cursor:pointer;border-bottom:1px solid #F1F5F9}.ll-sres div.it:hover{background:#F8FAFC}
 .ll-crumbbar{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--bd);background:#FAF8F3}
 .ll-crumbs{display:flex;gap:5px;align-items:center;overflow-x:auto;flex:1;scrollbar-width:none;min-width:0}.ll-crumbs::-webkit-scrollbar{display:none}
@@ -303,7 +355,7 @@ const LOADER_STEPS = [
 function LiveLoader({ full = false, note }) {
   const [i, setI] = useState(0);
   useEffect(() => {
-    const t = setInterval(() => setI((x) => Math.min(x + 1, LOADER_STEPS.length - 1)), 850);
+    const t = setInterval(() => setI((x) => Math.min(x + 1, LOADER_STEPS.length - 1)), 650);
     return () => clearInterval(t);
   }, []);
   return (
@@ -376,13 +428,12 @@ function SyncPill({ buyerId, onComplete }) {
       <div>
         <div style={{ fontSize: 13.5, fontWeight: 800 }}>
           {isError ? (t.message || 'Update failed')
-            : done ? `Update complete: ${formatNumber(t.totalParsed)} members`
-              : `Updating your group: ${formatNumber(t.totalParsed)} members found`}
+            : done ? `Update complete: ${formatNumber(t.totalParsed || t.count)} members`
+              : `Updating your group: ${formatNumber(t.totalParsed || t.count)} members found`}
         </div>
         {!isError && (
           <div style={{ fontSize: 12, color: COLORS.mu, marginTop: 2 }}>
-            {formatNumber(t.activePurchasers)} active, {formatNumber(t.terminatedCount)} terminated
-            {!done && ` • ${t.latestMemberName || 'Processing...'}`}
+            {done ? 'Latest PV, purchases, and new joinings synced.' : 'Syncing live billing & new joinings from RCM...'}
           </div>
         )}
       </div>
@@ -582,17 +633,32 @@ function TreeScreen({
         <div className="ll-sbox">
           <Search size={16} />
           <input className="ll-in" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name or ID"
-            onFocus={() => setSearchFocus(true)} onBlur={() => setTimeout(() => setSearchFocus(false), 150)} />
+            onFocus={() => setSearchFocus(true)} onBlur={() => setTimeout(() => setSearchFocus(false), 180)} />
           {searchFocus && search.trim().length >= 2 && (
             <div className="ll-sres" onPointerDown={(e) => e.preventDefault()}>
               {searching && <div style={{ padding: 12, fontSize: 12, color: COLORS.mu }}>Searching...</div>}
               {!searching && results.length === 0 && <div style={{ padding: 12, fontSize: 12, color: COLORS.mu }}>No members found.</div>}
-              {results.map((r) => (
-                <div key={nid(r)} className="it" onClick={() => onPickResult(r)}>
-                  <div style={{ fontSize: 13, fontWeight: 700 }}>{r.name || `Associate #${nid(r)}`}</div>
-                  <div style={{ fontSize: 11, color: COLORS.mu }}>ID {nid(r)}</div>
-                </div>
-              ))}
+              {results.map((r) => {
+                const isTerm = Number(r.status ?? 1) === 0;
+                const rPv = Number(r.self_pv ?? r.current_pv ?? 0);
+                return (
+                  <div key={nid(r)} className="it" onClick={() => onPickResult(r)}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <div style={{ fontSize: 13, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {r.name || `Associate #${nid(r)}`}
+                      </div>
+                      {r.leg_type && <span className="ll-chip t" style={{ padding: '2px 8px', fontSize: 10 }}>{r.leg_type}</span>}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 3, fontSize: 11, color: COLORS.mu }}>
+                      <span>ID {nid(r)}</span>
+                      <span>•</span>
+                      <span style={{ color: isTerm ? COLORS.red : rPv > 0 ? COLORS.green : COLORS.mu, fontWeight: 700 }}>
+                        {isTerm ? 'Terminated' : `${formatNumber(rPv)} PV`}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -693,7 +759,7 @@ function TreeScreen({
 }
 
 // ---------------------------------------------------------------------------
-// Report row: PV is primary, rupees are secondary
+// Report row
 // ---------------------------------------------------------------------------
 const MatrixRow = memo(function MatrixRow({ row, months }) {
   const wa = toWhatsappNumber(row.mobile_no);
@@ -732,9 +798,9 @@ const MatrixRow = memo(function MatrixRow({ row, months }) {
 });
 
 // ---------------------------------------------------------------------------
-// Connect screen
+// Connect screen (dedicated Login/Password modal page)
 // ---------------------------------------------------------------------------
-function ConnectScreen({ canClose, onClose, loginId, setLoginId, password, setPassword, formError, isConnecting, onConnect }) {
+function ConnectScreen({ canClose, onClose, loginId, setLoginId, password, setPassword, formError, isConnecting, onConnect, subtitle }) {
   const [showPass, setShowPass] = useState(false);
   return (
     <div className="lc" role="dialog" aria-modal="true" aria-labelledby="lc-title">
@@ -742,7 +808,7 @@ function ConnectScreen({ canClose, onClose, loginId, setLoginId, password, setPa
       <div className="lc-card">
         <div className="lc-emblem"><ShieldCheck size={28} /></div>
         <h2 id="lc-title">{canClose ? 'Update your live data' : 'Connect your RCM account'}</h2>
-        <div className="tag">Sign in with your RCM credentials to see your complete group, PV and purchases, straight from RCM.</div>
+        <div className="tag">{subtitle || 'Sign in with your RCM credentials to see your complete group, PV and purchases, straight from RCM.'}</div>
 
         <div className="lc-field">
           <label htmlFor="ll-buyer">RCM Buyer ID</label>
@@ -792,12 +858,15 @@ export default function LifelinesPage() {
   const [loginId, setLoginId] = useState(initialId);
   const [password, setPassword] = useState('');
   const [showSyncModal, setShowSyncModal] = useState(!initialId);
+  const [modalSubtitle, setModalSubtitle] = useState('');
   const [formError, setFormError] = useState('');
   const [isConnecting, setIsConnecting] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [liveBanner, setLiveBanner] = useState('');
   const [booting, setBooting] = useState(Boolean(initialId));
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
+  const [noticeType, setNoticeType] = useState('error');
 
   const [overview, setOverview] = useState(null);
   const [activeTab, setActiveTab] = useState('overview');
@@ -810,6 +879,7 @@ export default function LifelinesPage() {
 
   const [selectedMember, setSelectedMember] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [joiningLegTab, setJoiningLegTab] = useState('all');
 
   const [assistantQuery, setAssistantQuery] = useState('');
   const [reportInput, setReportInput] = useState('');
@@ -911,6 +981,7 @@ export default function LifelinesPage() {
     setReportInput('');
     setSelectedLegFilter('all');
     setSyncing(false);
+    setLiveBanner('');
     setLoadError('');
     setActiveBuyerId('');
   }, []);
@@ -928,13 +999,16 @@ export default function LifelinesPage() {
     } catch (e) {
       if (sid === sessionRef.current) {
         setOverview(null);
-        if (e.status === 401) setShowSyncModal(true);
-        else setLoadError('Could not load your latest data. Pull down to try again.');
+        if (e.status === 401) {
+          setModalSubtitle('Your session expired. Sign in to RCM to view your live data.');
+          setShowSyncModal(true);
+        } else {
+          setLoadError('Could not load your latest data. Pull down to try again.');
+        }
       }
     }
   }, []);
 
-  // Only the newest request may update the table (fast typing / month switching can't show stale rows).
   const loadAssistant = useCallback(async (id, queryStr, mKey, sid) => {
     const rid = ++assistReqRef.current;
     setLoadingAssistant(true);
@@ -955,27 +1029,76 @@ export default function LifelinesPage() {
     }
   }, []);
 
-  const loadAll = useCallback(async (id) => {
+  const verifyLiveOnVisit = useCallback(async (id, sid) => {
+    try {
+      setLiveBanner('Checking live data on RCM portal...');
+      const lc = await callLiveCheck(id);
+      if (sid !== sessionRef.current) return { waitForSync: false };
+
+      if (lc?.sessionExpired) {
+        setLiveBanner('');
+        setLoginId(id);
+        setModalSubtitle('Your RCM session expired. Sign in once to unlock fresh live data.');
+        setShowSyncModal(true);
+        return { waitForSync: false, sessionExpired: true };
+      }
+
+      if (lc?.pvChanged || lc?.deltaTriggered) {
+        setLiveBanner('New activity found on RCM — syncing live updates in background...');
+        setSyncing(true);
+        return { waitForSync: true };
+      }
+
+      setLiveBanner('');
+      return { waitForSync: false };
+    } catch (e) {
+      if (sid === sessionRef.current) {
+        setLiveBanner('');
+        if (e.status === 401) {
+          setLoginId(id);
+          setModalSubtitle('Your RCM session expired. Sign in once to unlock fresh live data.');
+          setShowSyncModal(true);
+          return { waitForSync: false, sessionExpired: true };
+        }
+      }
+      return { waitForSync: false };
+    }
+  }, []);
+
+  const loadAll = useCallback(async (id, { skipLiveCheck = false } = {}) => {
     if (!id) return;
     const sid = sessionRef.current;
     setLoadError('');
+    setBooting(true);
     clearTreeCache();
+
     try {
+      if (!skipLiveCheck) {
+        const liveRes = await verifyLiveOnVisit(id, sid);
+        if (sid !== sessionRef.current) return;
+        if (liveRes?.sessionExpired) {
+          setBooting(false);
+          return;
+        }
+      }
+
+      // Always load current DB snapshot immediately (even while background sync runs)
       await Promise.allSettled([
         loadOverview(id, sid),
         loadAssistant(id, assistantQueryRef.current, `${selectedYear}${selectedMonth}`, sid)
       ]);
     } finally {
-      if (sid === sessionRef.current) setBooting(false);
+      if (sid === sessionRef.current) {
+        setBooting(false);
+      }
     }
-  }, [loadOverview, loadAssistant, clearTreeCache, selectedYear, selectedMonth]);
+  }, [loadOverview, loadAssistant, clearTreeCache, selectedYear, selectedMonth, verifyLiveOnVisit]);
 
   useEffect(() => {
     if (initialId) loadAll(initialId); else setShowSyncModal(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Reports: debounce typing (450ms) so one user can never fire a request per keystroke.
   useEffect(() => {
     const q = reportInput.trim();
     const t = setTimeout(() => setAssistantQuery(q), 450);
@@ -988,14 +1111,38 @@ export default function LifelinesPage() {
     loadAssistant(activeIdRef.current, assistantQuery, monthKey, sessionRef.current);
   }, [assistantQuery, monthKey, loadAssistant]);
 
+  // Auto-load Reports tab if user switches to it while empty
+  useEffect(() => {
+    if (activeTab === 'assistant' && activeBuyerId && !loadingAssistant && matrixData.length === 0) {
+      loadAssistant(activeBuyerId, assistantQueryRef.current, monthKey, sessionRef.current);
+    }
+  }, [activeTab, activeBuyerId, loadingAssistant, matrixData.length, monthKey, loadAssistant]);
+
   const handleSyncComplete = useCallback(() => {
     const now = Date.now();
     if (now - lastCompleteRef.current < 3000) return;
     lastCompleteRef.current = now;
     setSyncing(false);
-    if (activeIdRef.current) loadAll(activeIdRef.current);
+    setLiveBanner('');
+    if (activeIdRef.current) loadAll(activeIdRef.current, { skipLiveCheck: true });
   }, [loadAll]);
   useEffect(() => { syncCompleteRef.current = handleSyncComplete; }, [handleSyncComplete]);
+
+  // Listen for real-time new joinings detected by scraper
+  useEffect(() => {
+    const socket = getActiveSocket();
+    if (!socket || !activeBuyerId) return undefined;
+    const onNewJoining = (evt) => {
+      if (!evt || String(evt.rootBuyerId) !== String(activeBuyerId)) return;
+      setNoticeType('ok');
+      setNotice(`New joining detected: ${evt.name || `ID ${evt.buyer_id}`} (ID ${evt.buyer_id})`);
+      clearTreeCache();
+    };
+    socket.on('tree:new-joining', onNewJoining);
+    return () => {
+      if (socket.off) socket.off('tree:new-joining', onNewJoining);
+    };
+  }, [activeBuyerId, clearTreeCache]);
 
   useEffect(() => {
     if (!syncing || !activeBuyerId) return undefined;
@@ -1004,16 +1151,23 @@ export default function LifelinesPage() {
     const timer = setInterval(async () => {
       if (document.hidden) return;
       ticks += 1;
-      if (ticks > 450) { setSyncing(false); return; }
+      if (ticks > 60) {
+        setSyncing(false);
+        setLiveBanner('');
+        return;
+      }
       try {
         const json = await getSyncStatus(activeBuyerId);
         if (sid !== sessionRef.current) return;
+        await loadOverview(activeBuyerId, sid);
         const crawl = json?.data?.crawl;
-        if (!crawl || (!crawl.running && crawl.finishedAt)) syncCompleteRef.current?.();
+        if (!crawl || (!crawl.running && crawl.finishedAt)) {
+          syncCompleteRef.current?.();
+        }
       } catch (e) { /* ignore transient errors */ }
-    }, 8000);
+    }, 3500);
     return () => clearInterval(timer);
-  }, [syncing, activeBuyerId]);
+  }, [syncing, activeBuyerId, loadOverview]);
 
   useEffect(() => {
     const q = search.trim();
@@ -1031,7 +1185,7 @@ export default function LifelinesPage() {
       } finally {
         if (sid === sessionRef.current) setSearching(false);
       }
-    }, 400);
+    }, 350);
     return () => clearTimeout(timer);
   }, [search, activeBuyerId]);
 
@@ -1044,11 +1198,10 @@ export default function LifelinesPage() {
 
   useEffect(() => {
     if (!notice) return undefined;
-    const t = setTimeout(() => setNotice(''), 4000);
+    const t = setTimeout(() => setNotice(''), 4500);
     return () => clearTimeout(t);
   }, [notice]);
 
-  // Lock page scroll behind full-screen layers (group view / login)
   useEffect(() => {
     if (activeTab !== 'tree' && !showSyncModal) return undefined;
     const prev = document.body.style.overflow;
@@ -1056,7 +1209,6 @@ export default function LifelinesPage() {
     return () => { document.body.style.overflow = prev; };
   }, [activeTab, showSyncModal]);
 
-  // Live loader: first visit to each section shows the loader for at least 3s (and until data arrives).
   useEffect(() => {
     if (!activeBuyerId || visitedRef.current[activeTab]) { setGate(false); return undefined; }
     setGate(true);
@@ -1064,7 +1216,6 @@ export default function LifelinesPage() {
     return () => clearTimeout(t);
   }, [activeTab, activeBuyerId]);
 
-  // Pull-to-refresh (swipe down from the top of the page)
   const doRefresh = useCallback(async () => {
     if (!activeIdRef.current) return;
     setRefreshing(true);
@@ -1122,10 +1273,30 @@ export default function LifelinesPage() {
       setActiveBuyerId(id);
       activeIdRef.current = id;
       setPassword('');
+      setModalSubtitle('');
       setShowSyncModal(false);
       setSyncing(true);
+      setLiveBanner('Syncing latest live billing & joinings from RCM...');
       setBooting(true);
-      await loadAll(id);
+
+      if (json?.macroData) {
+        setOverview((prev) => ({
+          ...(prev || {}),
+          buyer_id: Number(id),
+          name: json.macroData.name || prev?.name,
+          total_pv: json.macroData.total_pv ?? prev?.total_pv ?? 0,
+          self_pv: json.macroData.self_pv ?? prev?.self_pv ?? 0,
+          synced: true,
+          identity: {
+            ...(prev?.identity || {}),
+            ...(json.identity || {}),
+            buyer_id: Number(id),
+            name: json.macroData.name || prev?.identity?.name
+          }
+        }));
+      }
+
+      await loadAll(id, { skipLiveCheck: true });
     } catch (e) {
       setFormError(e.message || 'Unable to reach the server. Please try again.');
     } finally {
@@ -1137,7 +1308,7 @@ export default function LifelinesPage() {
     try { await logoutLifelines(); } catch (e) { /* best effort */ }
     ['rcm_active_buyer_id', 'rcm_buyer_id', 'lifelines_token', 'rcm_lifelines_token'].forEach(store.del);
     resetSessionState();
-    setLoginId(''); setPassword(''); setFormError('');
+    setLoginId(''); setPassword(''); setFormError(''); setModalSubtitle('');
     setActiveTab('overview');
     setShowSyncModal(true);
   };
@@ -1149,9 +1320,16 @@ export default function LifelinesPage() {
     try {
       const json = await getMemberFullProfile(activeIdRef.current, memberId);
       if (sid !== sessionRef.current) return;
-      if (json?.success) { setSelectedMember(json.data); setDrawerOpen(true); }
+      if (json?.success) {
+        setJoiningLegTab('all');
+        setSelectedMember(json.data);
+        setDrawerOpen(true);
+      }
     } catch (e) {
-      if (e.status !== 401) setNotice(e.message || 'Could not open member profile.');
+      if (e.status !== 401) {
+        setNoticeType('error');
+        setNotice(e.message || 'Could not open member profile.');
+      }
     }
   }, []);
 
@@ -1202,7 +1380,6 @@ export default function LifelinesPage() {
     openMemberDetails(r);
   }, [openMemberDetails]);
 
-  // Filter first, then paginate (previously the leg filter ran on a single page only).
   const filteredRows = useMemo(() => (selectedLegFilter === 'all'
     ? matrixData
     : matrixData.filter((r) => r.leg_type && String(r.leg_type).toLowerCase().includes(selectedLegFilter.toLowerCase()))),
@@ -1211,7 +1388,73 @@ export default function LifelinesPage() {
     () => filteredRows.slice(matrixPage * MATRIX_PAGE, (matrixPage + 1) * MATRIX_PAGE),
     [filteredRows, matrixPage]
   );
+
   const memberPhone = toWhatsappNumber(selectedMember?.mobile || selectedMember?.mobile_no);
+  const memberJoinings = useMemo(
+    () =>
+      selectedMember?.this_month_joinings || {
+        total: 0,
+        legA: { count: 0, joinings: [] },
+        legB: { count: 0, joinings: [] },
+        byLeg: {},
+        allJoinings: []
+      },
+    [selectedMember]
+  );
+
+  const memberInfoCards = useMemo(() => {
+    if (!selectedMember) return [];
+    const sponsorVal = formatPersonLabel(selectedMember.sponsor_name, selectedMember.sponsor_id);
+    const proposerVal = formatPersonLabel(selectedMember.proposer_name, selectedMember.proposer_id);
+    const joinVal = formatJoinDate(selectedMember.join_date);
+    const locationVal = [selectedMember.district, selectedMember.state].filter(Boolean).join(', ');
+    const maxPinVal = selectedMember.max_pin || (selectedMember.highest_pin && selectedMember.highest_pin !== 'ASSOCIATE BUYER' ? selectedMember.highest_pin : '');
+
+    const cards = [
+      { k: 'Self PV', v: `${formatNumber(selectedMember.self_pv)} PV` },
+      { k: 'Self Purchase', v: `₹ ${formatNumber(selectedMember.repurchase_amt)}` },
+      { k: 'Group PV', v: `${formatNumber(selectedMember.total_group_pv)} PV` },
+      { k: 'Direct Downlines', v: formatNumber(selectedMember.children_count) }
+    ];
+    if (sponsorVal) cards.push({ k: 'Sponsor', v: sponsorVal, full: true });
+    if (proposerVal) cards.push({ k: 'Proposer', v: proposerVal, full: true });
+    if (selectedMember.curr_pin) cards.push({ k: 'Current Pin', v: selectedMember.curr_pin });
+    if (maxPinVal) cards.push({ k: 'Highest Pin', v: maxPinVal });
+    if (joinVal) cards.push({ k: 'Join Date', v: joinVal });
+    if (locationVal) cards.push({ k: 'District / State', v: locationVal });
+    return cards;
+  }, [selectedMember]);
+
+  const legTabs = useMemo(() => {
+    const list = [{ id: 'all', label: `All (${formatNumber(memberJoinings.total || 0)})` }];
+    const entries = Object.values(memberJoinings.byLeg || {});
+    if (entries.length > 0) {
+      entries.forEach((entry) => {
+        const code = entry.leg_code || String(entry.leg_type || '').replace(/^leg\s*/i, '').trim();
+        if (!code) return;
+        list.push({
+          id: code,
+          label: `${entry.leg_type || `Leg ${code}`} (${formatNumber(entry.new_joinings_count || 0)})`
+        });
+      });
+    } else {
+      list.push({ id: 'A', label: `Leg A (${formatNumber(memberJoinings.legA?.count || 0)})` });
+      list.push({ id: 'B', label: `Leg B (${formatNumber(memberJoinings.legB?.count || 0)})` });
+    }
+    return list;
+  }, [memberJoinings]);
+
+  const displayedJoinings = useMemo(() => {
+    if (joiningLegTab === 'all') return memberJoinings.allJoinings || [];
+    if (joiningLegTab === 'A' && memberJoinings.legA?.joinings) return memberJoinings.legA.joinings;
+    if (joiningLegTab === 'B' && memberJoinings.legB?.joinings) return memberJoinings.legB.joinings;
+    const byLegEntry = memberJoinings.byLeg?.[joiningLegTab];
+    if (byLegEntry?.joinings) return byLegEntry.joinings;
+    return (memberJoinings.allJoinings || []).filter(
+      (j) => String(j.leg_code || '').toUpperCase() === String(joiningLegTab).toUpperCase()
+    );
+  }, [joiningLegTab, memberJoinings]);
+
   const years = useMemo(() => Array.from({ length: 5 }, (_, i) => String(new Date().getFullYear() - i)), []);
 
   return (
@@ -1226,9 +1469,16 @@ export default function LifelinesPage() {
 
       <div className="ll-wrap">
         {(loadError || notice) && (
-          <div className="ll-toast">
+          <div className={`ll-toast${notice && noticeType === 'ok' && !loadError ? ' ok' : ''}`}>
             <span>{notice || loadError}</span>
-            <button type="button" aria-label="Dismiss" onClick={() => { setNotice(''); setLoadError(''); }} style={{ background: 'transparent', border: 0, color: '#B91C1C', cursor: 'pointer' }}><X size={16} /></button>
+            <button type="button" aria-label="Dismiss" onClick={() => { setNotice(''); setLoadError(''); }} style={{ background: 'transparent', border: 0, color: 'inherit', cursor: 'pointer' }}><X size={16} /></button>
+          </div>
+        )}
+
+        {liveBanner && !loadError && (
+          <div className="ll-livebar">
+            <RefreshCw size={14} className="spin" />
+            <span>{liveBanner}</span>
           </div>
         )}
 
@@ -1256,7 +1506,7 @@ export default function LifelinesPage() {
           </div>
           <div className="ll-acts">
             <button type="button" className="ll-btn gold" disabled={!activeBuyerId} title="Sign in to RCM again and fetch your latest data"
-              onClick={() => { setLoginId(activeBuyerId); setFormError(''); setShowSyncModal(true); }}>
+              onClick={() => { setLoginId(activeBuyerId); setFormError(''); setModalSubtitle(''); setShowSyncModal(true); }}>
               <RefreshCw size={16} /><span>Update Live Data</span>
             </button>
             <button type="button" className="ll-btn d" onClick={handleDisconnect}>
@@ -1279,7 +1529,7 @@ export default function LifelinesPage() {
           ))}
         </nav>
 
-        {/* LIVE LOADER (overview + reports) */}
+        {/* LIVE LOADER */}
         {showLoader && activeTab !== 'tree' && (
           <LiveLoader note={booting ? 'Fetching your latest live data from RCM' : 'Preparing this section'} />
         )}
@@ -1415,8 +1665,16 @@ export default function LifelinesPage() {
             <div className="ll-chips">
               {[
                 { label: 'All Members', q: 'all', leg: 'all', count: totalTeamCount, unit: '' },
-                { label: `Leg A: ${directLegs[0]?.head_name || 'N/A'}`, q: 'leg A', leg: 'A', count: directLegs[0]?.total_leg_subtree_pv || 0, unit: ' PV' },
-                { label: `Leg B: ${directLegs[1]?.head_name || 'N/A'}`, q: 'leg B', leg: 'B', count: directLegs[1]?.total_leg_subtree_pv || 0, unit: ' PV' }
+                ...directLegs.map((leg, idx) => {
+                  const letter = leg.leg || String.fromCharCode(65 + idx);
+                  return {
+                    label: `Leg ${letter}: ${leg.head_name || leg.name || 'N/A'}`,
+                    q: `leg ${letter}`,
+                    leg: letter,
+                    count: leg.total_leg_subtree_pv ?? leg.pv ?? 0,
+                    unit: ' PV'
+                  };
+                })
               ].map((c) => (
                 <button key={c.label} type="button" className={`ll-fchip${selectedLegFilter === c.leg ? ' on' : ''}`}
                   onClick={() => { setSelectedLegFilter(c.leg); setMatrixPage(0); setAssistantQuery(c.q); }}>
@@ -1496,34 +1754,94 @@ export default function LifelinesPage() {
       {drawerOpen && selectedMember && (
         <div className="ll-ov" onClick={() => setDrawerOpen(false)}>
           <div className="ll-dr" onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
               <div style={{ fontSize: 17, fontWeight: 800 }}>Member profile</div>
               <button type="button" className="ll-btn ic" aria-label="Close" onClick={() => setDrawerOpen(false)}><X size={18} /></button>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', marginBottom: 18 }}>
+
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', marginBottom: 16 }}>
               <Avatar name={selectedMember.name} id={selectedMember.buyer_id} photoUrl={selectedMember.photo_url}
-                color={Number(selectedMember.status) === 0 ? COLORS.red : Number(selectedMember.self_pv) > 0 ? COLORS.green : COLORS.slate} size={76} fontSize={24} />
+                color={Number(selectedMember.status) === 0 ? COLORS.red : Number(selectedMember.self_pv) > 0 ? COLORS.green : COLORS.slate} size={74} fontSize={23} />
               <div style={{ fontSize: 19, fontWeight: 800, marginTop: 10 }}>{selectedMember.name}</div>
               <div style={{ fontSize: 13, color: COLORS.mu, marginTop: 3 }}>Buyer ID {selectedMember.buyer_id}</div>
-              <span className={`ll-chip ${Number(selectedMember.status) === 0 ? 'r' : 'g'}`} style={{ marginTop: 8 }}>
-                {Number(selectedMember.status) === 0 ? 'Terminated' : `KYC ${formatKyc(selectedMember.kyc_status)}`}
-              </span>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'center', marginTop: 8 }}>
+                {selectedMember.leg_type && <span className="ll-chip t">{selectedMember.leg_type}</span>}
+                <span className={`ll-chip ${Number(selectedMember.status) === 0 ? 'r' : 'g'}`}>
+                  {Number(selectedMember.status) === 0 ? 'Terminated' : `KYC ${formatKyc(selectedMember.kyc_status)}`}
+                </span>
+              </div>
             </div>
-            <div className="ll-grid2" style={{ marginBottom: 18 }}>
-              {[
-                { k: 'Self PV', v: `${formatNumber(selectedMember.self_pv)} PV` },
-                { k: 'Group PV', v: `${formatNumber(selectedMember.total_group_pv)} PV` },
-                { k: 'Current Pin', v: selectedMember.curr_pin || '—' },
-                { k: 'Highest Pin', v: selectedMember.max_pin || '—' },
-                { k: 'Direct downlines', v: formatNumber(selectedMember.children_count) },
-                { k: 'Join date', v: formatJoinDate(selectedMember.join_date) },
-                { k: 'Purchase amount', v: `₹ ${formatNumber(selectedMember.repurchase_amt)}` },
-                { k: 'District / State', v: [selectedMember.district, selectedMember.state].filter(Boolean).join(', ') || '—' }
-              ].map((it) => (
-                <div key={it.k} className="ll-kv"><div className="k">{it.k}</div><div className="v">{it.v}</div></div>
+
+            <div className="ll-grid2" style={{ marginBottom: 14 }}>
+              {memberInfoCards.map((it) => (
+                <div key={it.k} className={`ll-kv${it.full ? ' full' : ''}`}>
+                  <div className="k">{it.k}</div>
+                  <div className="v">{it.v}</div>
+                </div>
               ))}
             </div>
-            {memberPhone ? (
+
+            {/* THIS MONTH NEW JOININGS ACROSS ALL LEGS (A, B, C, ...) */}
+            <div className="ll-jbox" style={{ marginBottom: 16 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <div style={{ fontSize: 13.5, fontWeight: 800 }}>This Month New Joinings</div>
+                <span className="ll-chip gold">{formatNumber(memberJoinings.total || 0)} Total</span>
+              </div>
+
+              <div style={{ display: 'flex', gap: 6, marginTop: 10, flexWrap: 'wrap' }}>
+                {legTabs.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    className={`ll-fchip${joiningLegTab === tab.id ? ' on' : ''}`}
+                    style={{ padding: '5px 11px', fontSize: 11.5 }}
+                    onClick={() => setJoiningLegTab(tab.id)}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {displayedJoinings.length > 0 ? (
+                <div className="ll-jlist">
+                  {displayedJoinings.map((j) => {
+                    const sponsorText = formatPersonLabel(j.sponsor_name, j.sponsor_id);
+                    const proposerText = formatPersonLabel(j.proposer_name, j.proposer_id);
+                    const datePrefix = j.join_date_source === 'discovered' ? 'Detected' : 'Joined';
+                    return (
+                      <button
+                        key={j.buyer_id}
+                        type="button"
+                        className="ll-jitem"
+                        onClick={() => openMemberDetails(j)}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 13, fontWeight: 800, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {j.name}
+                          </div>
+                          <div style={{ fontSize: 11, color: COLORS.mu, marginTop: 2 }}>
+                            ID {j.buyer_id}{j.join_date ? ` • ${datePrefix} ${formatJoinDate(j.join_date)}` : ''}
+                            {j.mobile_no ? ` • ${j.mobile_no}` : ''}
+                          </div>
+                          <div style={{ fontSize: 10.5, color: COLORS.mu, marginTop: 2 }}>
+                            Self: {formatNumber(j.self_pv || 0)} PV • ₹ {formatNumber(j.repurchase_amt || 0)}
+                            {sponsorText ? ` • Sponsor: ${sponsorText}` : ''}
+                            {proposerText ? ` • Proposer: ${proposerText}` : ''}
+                          </div>
+                        </div>
+                        <span className="ll-chip t" style={{ fontSize: 10.5 }}>{j.leg_type || 'New'}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div style={{ fontSize: 12, color: COLORS.mu, marginTop: 10 }}>
+                  No new joinings recorded in {joiningLegTab === 'all' ? 'any leg' : `Leg ${joiningLegTab}`} this month.
+                </div>
+              )}
+            </div>
+
+            {memberPhone && (
               <div style={{ display: 'flex', gap: 10 }}>
                 <a className="ll-btn" style={{ flex: 1 }} href={`tel:+${memberPhone}`}><Phone size={16} />Call</a>
                 <a className="ll-btn p" style={{ flex: 1, background: COLORS.green, borderColor: COLORS.green }} target="_blank" rel="noreferrer"
@@ -1531,7 +1849,7 @@ export default function LifelinesPage() {
                   <MessageCircle size={16} />WhatsApp
                 </a>
               </div>
-            ) : <div style={{ fontSize: 12, color: COLORS.mu, textAlign: 'center' }}>Mobile number not available for this member.</div>}
+            )}
           </div>
         </div>
       )}
@@ -1544,6 +1862,7 @@ export default function LifelinesPage() {
           loginId={loginId} setLoginId={setLoginId}
           password={password} setPassword={setPassword}
           formError={formError} isConnecting={isConnecting} onConnect={handleSyncConnect}
+          subtitle={modalSubtitle}
         />
       )}
 

@@ -9,6 +9,7 @@ const API_BASE = rawBase.endsWith('/api') ? rawBase : `${rawBase.replace(/\/+$/,
 
 const DEFAULT_TIMEOUT_MS = 30000;
 const SYNC_TIMEOUT_MS = 60000;
+const LIVE_CHECK_TIMEOUT_MS = 9000;
 const MAX_RETRIES = 2;
 const RETRY_BASE_MS = 400;
 const RETRY_MAX_MS = 4000;
@@ -18,7 +19,8 @@ const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
 const PATHS = {
   sync: '/sync',
   logout: '/logout',
-  syncStatus: '/sync-status',
+  liveCheck: '/live-check',
+  syncStatus: '/status',
   overview: '/overview',
   children: '/children',
   assistantQuery: '/assistant-query',
@@ -52,7 +54,11 @@ export const clearLifelinesToken = () => {
 export const api = axios.create({
   baseURL: `${API_BASE}/lifelines`,
   timeout: DEFAULT_TIMEOUT_MS,
-  headers: { Accept: 'application/json', 'Content-Type': 'application/json' }
+  headers: {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    'Cache-Control': 'no-store'
+  }
 });
 
 api.interceptors.request.use((config) => {
@@ -139,8 +145,9 @@ api.interceptors.response.use(
 // ---------------------------------------------------------------------------
 const inflight = new Map();
 
-function get(path, { params, signal, noRetry } = {}) {
-  const run = () => api.get(path, { params, signal, __noRetry: noRetry }).then((r) => r.data);
+function get(path, { params, signal, noRetry, timeout } = {}) {
+  const run = () =>
+    api.get(path, { params, signal, timeout, __noRetry: noRetry }).then((r) => r.data);
   if (signal) return run();
 
   const key = `${path}|${JSON.stringify(params || {})}|${getLifelinesToken() || ''}`;
@@ -182,6 +189,13 @@ export async function logoutLifelines() {
 // ---------------------------------------------------------------------------
 // Reads
 // ---------------------------------------------------------------------------
+export const liveCheckLifelines = (buyerId, opts) =>
+  get(`${PATHS.liveCheck}/${enc(buyerId)}`, {
+    ...opts,
+    noRetry: true,
+    timeout: opts?.timeout || LIVE_CHECK_TIMEOUT_MS
+  });
+
 export const getLifelinesOverview = (buyerId, opts) =>
   get(`${PATHS.overview}/${enc(buyerId)}`, opts);
 
@@ -202,6 +216,8 @@ export const getTreeChildren = (buyerId, parentId, opts) =>
 
 export const getMemberProfile = (rootBuyerId, memberId, opts) =>
   get(`${PATHS.member}/${enc(memberId)}`, { ...opts, params: { rootBuyerId } });
+
+export const getMemberFullProfile = getMemberProfile;
 
 export const searchLifelines = (rootBuyerId, q, limit = 20, opts) =>
   get(PATHS.search, { ...opts, params: { rootBuyerId, q, limit } });
