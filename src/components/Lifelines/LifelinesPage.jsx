@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo, memo } from '
 import {
   ShieldCheck, Activity, TreePine, Sparkles, RefreshCw, LogOut, Search, Phone,
   MessageCircle, X, ArrowUpRight, ArrowLeft, ChevronsUp, ChevronUp, Info,
-  Users, TrendingUp, UserCheck, Wallet, Lock, Eye, EyeOff, Crown
+  Users, TrendingUp, UserCheck, Wallet, Lock, Eye, EyeOff, Crown, Award
 } from 'lucide-react';
 import socketService from '../../services/socketService';
 import * as lifelinesApi from '../../services/lifelinesApiClient';
@@ -98,7 +98,9 @@ const formatPersonLabel = (name, id) => {
 };
 const getRing = (n) => {
   if (Number(n.status ?? 1) === 0) return { color: COLORS.red, label: 'Terminated' };
-  if (Number(n.self_pv ?? n.current_pv ?? 0) > 0) return { color: COLORS.green, label: 'Active' };
+  const pv = Number(n.self_pv ?? n.current_pv ?? 0);
+  const grp = Number(n.total_group_pv ?? 0);
+  if (pv > 0 || grp > 0) return { color: COLORS.green, label: 'Active' };
   return { color: COLORS.slate, label: '0 PV' };
 };
 const toWhatsappNumber = (m) => {
@@ -124,97 +126,102 @@ const makeLimiter = (max) => {
 const limitTreeCalls = makeLimiter(MAX_PARALLEL);
 
 // ---------------------------------------------------------------------------
-// Styles
+// Styles (Responsive + Anti-Overlap for Large PV / Leg Values)
 // ---------------------------------------------------------------------------
 const CSS = `
 @import url('https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap');
 body{overscroll-behavior-y:contain}
 .ll{--bg:#F6F4EF;--bd:#E8E3D8;--tx:#0F1226;--mu:#667085;--pri:#12163A;--gr:#16A34A;--rd:#DC2626;--sl:#94A3B8;--line:#CBD5E1;--gold:#C9A24B;--gold2:#F3DFA2;
   --fd:'Sora','Manrope',system-ui,sans-serif;background:radial-gradient(900px 420px at 0% -10%,#FFF3D2 0,transparent 60%),radial-gradient(800px 420px at 100% 0,#E4E9FF 0,transparent 60%),var(--bg);
-  color:var(--tx);min-height:100vh;padding:18px;font-family:'Manrope',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
-.ll,.ll *{box-sizing:border-box}.ll button{font-family:inherit}
-.ll-wrap{max-width:1240px;margin:0 auto}
+  color:var(--tx);min-height:100vh;padding:clamp(10px,2.2vw,20px);font-family:'Manrope',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;-webkit-tap-highlight-color:transparent;overflow-x:clip}
+.ll,.ll *{box-sizing:border-box;min-width:0}.ll button{font-family:inherit}
+.ll-wrap{max-width:1260px;margin:0 auto}
 .ll-card{background:#fff;border:1px solid var(--bd);border-radius:20px;box-shadow:0 1px 2px rgba(16,24,40,.04),0 14px 30px -22px rgba(18,22,58,.35)}
 /* header */
-.ll-head{position:relative;overflow:hidden;padding:20px 22px;display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:14px;color:#fff;border:0;
+.ll-head{position:relative;overflow:hidden;padding:clamp(14px,2.5vw,22px);display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:14px;color:#fff;border:0;
   background:radial-gradient(500px 200px at 100% 0,rgba(201,162,75,.35),transparent 60%),linear-gradient(135deg,#0B0E26,#1B2050 60%,#2B2461)}
 .ll-head::after{content:"";position:absolute;left:8%;right:8%;top:0;height:2px;background:linear-gradient(90deg,transparent,var(--gold),transparent)}
-.ll-who{display:flex;align-items:center;gap:14px;min-width:0;flex:1 1 380px}
+.ll-who{display:flex;align-items:center;gap:12px;flex:1 1 340px}
 .ll-eyebrow{display:flex;align-items:center;gap:7px;font-size:11.5px;font-weight:700;color:var(--gold2);letter-spacing:.02em}
-.ll-live{width:8px;height:8px;border-radius:50%;background:#34D399;animation:llPulse 1.2s infinite}
-.ll-h1{font-family:var(--fd);font-size:22px;font-weight:600;margin:3px 0 0;letter-spacing:-.01em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ll-sub{margin-top:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12.5px;color:rgba(255,255,255,.75)}
-.ll-chip{display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:700;background:#F1F2F6;color:var(--mu);white-space:nowrap}
+.ll-live{width:8px;height:8px;border-radius:50%;background:#34D399;animation:llPulse 1.2s infinite;flex:none}
+.ll-h1{font-family:var(--fd);font-size:clamp(18px,2.4vw,23px);font-weight:600;margin:3px 0 0;letter-spacing:-.01em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ll-sub{margin-top:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px;color:rgba(255,255,255,.78)}
+.ll-chip{display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:700;background:#F1F2F6;color:var(--mu);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .ll-chip.g{background:#DCFCE7;color:#15803D}.ll-chip.r{background:#FEE2E2;color:#B91C1C}.ll-chip.t{background:#E0F2FE;color:#0369A1}.ll-chip.gold{background:#FEF3C7;color:#92400E}
 .ll-head .ll-chip{background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.18)}
 .ll-head .ll-chip.pin{background:linear-gradient(135deg,#F7E7B4,#D9B45A);color:#3B2A00;border:0}
 .ll-head .ll-chip.ok{background:rgba(52,211,153,.18);color:#A7F3D0;border-color:rgba(52,211,153,.4)}
-.ll-acts{display:flex;gap:8px}
-.ll-btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:42px;padding:0 16px;border-radius:12px;border:1px solid var(--bd);background:#fff;color:var(--tx);font-weight:700;font-size:13px;cursor:pointer;text-decoration:none;transition:background .15s,transform .1s;white-space:nowrap}
+.ll-acts{display:flex;gap:8px;flex-wrap:wrap}
+.ll-btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:40px;padding:0 14px;border-radius:12px;border:1px solid var(--bd);background:#fff;color:var(--tx);font-weight:700;font-size:13px;cursor:pointer;text-decoration:none;transition:background .15s,transform .1s;white-space:nowrap}
 .ll-btn:hover{background:#F8FAFC}.ll-btn:active{transform:scale(.97)}.ll-btn:disabled{opacity:.45;cursor:not-allowed}
 .ll-btn.p{background:var(--pri);color:#fff;border-color:var(--pri)}.ll-btn.p:hover{background:#1F2650}
 .ll-btn.gold{background:linear-gradient(135deg,#F7E7B4,#D9B45A);color:#3B2A00;border:0;box-shadow:0 10px 20px -12px rgba(201,162,75,.9)}
 .ll-btn.gold:hover{filter:brightness(1.05)}
 .ll-btn.d{color:#FCA5A5;border-color:rgba(252,165,165,.35);background:rgba(255,255,255,.06)}.ll-btn.d:hover{background:rgba(255,255,255,.12)}
-.ll-btn.ic{width:40px;padding:0}
+.ll-btn.ic{width:40px;padding:0;flex:none}
 .ll-btn:focus-visible,.ll-tab:focus-visible,.ll-node:focus-visible{outline:2px solid #6366F1;outline-offset:2px}
-.ll-tabs{position:sticky;top:8px;z-index:20;display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:6px;margin-bottom:14px;backdrop-filter:blur(10px);background:rgba(255,255,255,.9)}
-.ll-tab{height:46px;border:0;border-radius:14px;background:transparent;color:var(--mu);font-weight:700;font-size:14px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:8px}
+.ll-tabs{position:sticky;top:8px;z-index:20;display:grid;grid-template-columns:repeat(4,1fr);gap:6px;padding:6px;margin-bottom:14px;backdrop-filter:blur(10px);background:rgba(255,255,255,.92)}
+.ll-tab{height:44px;padding:0 8px;border:0;border-radius:14px;background:transparent;color:var(--mu);font-weight:700;font-size:13px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
+.ll-tab span{overflow:hidden;text-overflow:ellipsis}
 .ll-tab.on{background:linear-gradient(135deg,#0B0E26,#2B2461);color:var(--gold2)}
 .ll-note2{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;margin-bottom:14px;border-radius:14px;background:#FFF8E1;border:1px solid #F3DFA2;color:#6B5200;font-size:13px;line-height:1.5}
 .ll-note2 svg{flex:none;margin-top:2px}
-.ll-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}
-.ll-stat{position:relative;overflow:hidden;padding:18px;display:flex;flex-direction:column;gap:4px}
-.ll-stat::before{content:"";position:absolute;left:18px;right:18px;top:0;height:3px;border-radius:0 0 4px 4px;background:linear-gradient(90deg,var(--gold),transparent)}
-.ll-stat .ico{width:40px;height:40px;border-radius:12px;background:#F4F1E8;display:grid;place-items:center;color:#8A6A1F;margin-bottom:6px}
-.ll-stat .l{font-size:13px;color:var(--mu);font-weight:700}
-.ll-stat .v{font-family:var(--fd);font-size:30px;font-weight:600;letter-spacing:-.02em;line-height:1.15}
-.ll-stat .v small{font-family:'Manrope',sans-serif;font-size:13px;font-weight:800;color:var(--mu);margin-left:5px;letter-spacing:0}
+.ll-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.ll-stat{position:relative;overflow:hidden;padding:16px;display:flex;flex-direction:column;gap:4px}
+.ll-stat::before{content:"";position:absolute;left:16px;right:16px;top:0;height:3px;border-radius:0 0 4px 4px;background:linear-gradient(90deg,var(--gold),transparent)}
+.ll-stat .ico{width:38px;height:38px;border-radius:12px;background:#F4F1E8;display:grid;place-items:center;color:#8A6A1F;margin-bottom:4px;flex:none}
+.ll-stat .l{font-size:12.5px;color:var(--mu);font-weight:700}
+.ll-stat .v{font-family:var(--fd);font-size:clamp(22px,2.4vw,30px);font-weight:600;letter-spacing:-.02em;line-height:1.15;overflow-wrap:anywhere}
+.ll-stat .v small{font-family:'Manrope',sans-serif;font-size:12px;font-weight:800;color:var(--mu);margin-left:4px;letter-spacing:0}
 .ll-stat .n{font-size:12px;color:var(--mu);line-height:1.45}
-.ll-stat .rs{margin-top:10px;padding-top:10px;border-top:1px dashed var(--bd);font-size:12.5px;font-weight:700;color:var(--mu)}
-.ll-stat .split-row{display:flex;justify-content:space-between;gap:8px;margin-top:10px;padding-top:10px;border-top:1px dashed var(--bd);font-size:12px;font-weight:800}
+.ll-stat .rs{margin-top:8px;padding-top:8px;border-top:1px dashed var(--bd);font-size:12px;font-weight:700;color:var(--mu);overflow-wrap:anywhere}
+.ll-stat .split-row{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:8px;padding-top:8px;border-top:1px dashed var(--bd);font-size:11.5px;font-weight:800}
 .ll-stat.dk{background:radial-gradient(300px 160px at 100% 0,rgba(201,162,75,.35),transparent 70%),linear-gradient(145deg,#0B0E26,#262A5E);color:#fff;border:0}
-.ll-stat.dk .ico{background:rgba(255,255,255,.1);color:var(--gold2)}.ll-stat.dk .l,.ll-stat.dk .n,.ll-stat.dk .v small,.ll-stat.dk .rs{color:rgba(255,255,255,.75)}.ll-stat.dk .rs{border-color:rgba(255,255,255,.2)}
-.ll-sec{padding:20px;margin-top:14px}
+.ll-stat.dk .ico{background:rgba(255,255,255,.1);color:var(--gold2)}.ll-stat.dk .l,.ll-stat.dk .n,.ll-stat.dk .v small,.ll-stat.dk .rs{color:rgba(255,255,255,.78)}.ll-stat.dk .rs{border-color:rgba(255,255,255,.2)}
+.ll-sec{padding:clamp(14px,2.2vw,20px);margin-top:14px}
 .ll-sec h3{margin:0;font-family:var(--fd);font-size:17px;font-weight:600}.ll-sec p{margin:4px 0 0;color:var(--mu);font-size:13px;line-height:1.45}
-.ll-sechd{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:16px}
+.ll-sechd{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
 .ll-hb{display:flex;height:14px;border-radius:99px;overflow:hidden;background:#E5E7EB}.ll-hb i{display:block;height:100%;transition:width .7s}
-.ll-lg{display:flex;gap:16px;flex-wrap:wrap;margin-top:12px;font-size:12.5px;font-weight:700;color:var(--mu)}
+.ll-lg{display:flex;gap:14px;flex-wrap:wrap;margin-top:12px;font-size:12px;font-weight:700;color:var(--mu)}
 .ll-lg b{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
 .ll-legs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px}
-.ll-leg{border:1px solid var(--bd);border-radius:16px;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px;cursor:pointer;background:#fff;text-align:left;width:100%;transition:box-shadow .15s,border-color .15s}
+.ll-leg{border:1px solid var(--bd);border-radius:16px;padding:14px;display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;cursor:pointer;background:#fff;text-align:left;width:100%;transition:box-shadow .15s,border-color .15s}
 .ll-leg:hover{border-color:var(--gold);box-shadow:0 12px 24px -18px rgba(201,162,75,.9)}
-.ll-pv{font-family:var(--fd);font-size:18px;font-weight:600;color:var(--pri)}.ll-pv small{font-family:'Manrope',sans-serif;font-size:11px;font-weight:800;color:var(--mu);margin-left:3px}
-.ll-rs{font-size:12px;color:var(--mu);font-weight:600;margin-top:2px}
+.ll-pv{font-family:var(--fd);font-size:17px;font-weight:600;color:var(--pri);overflow-wrap:anywhere}.ll-pv small{font-family:'Manrope',sans-serif;font-size:11px;font-weight:800;color:var(--mu);margin-left:3px}
+.ll-rs{font-size:11.5px;color:var(--mu);font-weight:600;margin-top:2px;overflow-wrap:anywhere}
 .ll-empty{padding:22px;text-align:center;color:var(--mu);font-size:14px}
 .ll-av{border-radius:50%;background:#F1F2F6;display:flex;align-items:center;justify-content:center;overflow:hidden;flex:none;font-weight:800}
 .ll-av img{width:100%;height:100%;object-fit:cover}
 .ll-chips{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
-.ll-fchip{border:1px solid var(--bd);background:#fff;border-radius:999px;padding:8px 14px;font-size:13px;font-weight:700;cursor:pointer;color:var(--tx)}
+.ll-fchip{border:1px solid var(--bd);background:#fff;border-radius:999px;padding:7px 13px;font-size:12.5px;font-weight:700;cursor:pointer;color:var(--tx);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ll-fchip.on{background:var(--pri);color:var(--gold2);border-color:var(--pri)}
-.ll-tw{overflow:auto;border:1px solid var(--bd);border-radius:16px;max-height:70vh;background:#fff}
+.ll-tw{overflow:auto;border:1px solid var(--bd);border-radius:16px;max-height:70vh;background:#fff;-webkit-overflow-scrolling:touch}
 .ll-tbl{width:100%;border-collapse:separate;border-spacing:0;font-size:13px;white-space:nowrap}
-.ll-tbl th{position:sticky;top:0;background:#FAF8F3;color:var(--mu);text-align:left;padding:12px 14px;font-weight:700;z-index:2;border-bottom:1px solid var(--bd)}
-.ll-tbl td{padding:12px 14px;background:#fff;border-bottom:1px solid #F1EEE6}
+.ll-tbl th{position:sticky;top:0;background:#FAF8F3;color:var(--mu);text-align:left;padding:11px 12px;font-weight:700;z-index:2;border-bottom:1px solid var(--bd)}
+.ll-tbl td{padding:11px 12px;background:#fff;border-bottom:1px solid #F1EEE6}
 .ll-tbl tr:nth-child(even) td{background:#FCFBF8}
-.ll-tbl .sl{position:sticky;left:0;z-index:1;min-width:190px;box-shadow:2px 0 6px rgba(15,23,42,.05)}.ll-tbl th.sl{z-index:3}
+.ll-tbl .sl{position:sticky;left:0;z-index:1;min-width:170px;max-width:240px;box-shadow:2px 0 6px rgba(15,23,42,.05)}.ll-tbl th.sl{z-index:3}
 .ll-tbl .sr{position:sticky;right:0;z-index:1;box-shadow:-2px 0 6px rgba(15,23,42,.05)}.ll-tbl th.sr{z-index:3}
 .ll-tbl .num{text-align:right}
-.ll-round{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;text-decoration:none;background:#F1F2F6;color:var(--gr)}
+.ll-round{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;text-decoration:none;background:#F1F2F6;color:var(--gr);flex:none}
 .ll-round.wa{background:var(--gr);color:#fff}.ll-round.off{opacity:.35;color:var(--mu)}
 .ll-pager{display:flex;justify-content:space-between;align-items:center;margin-top:12px;font-size:13px;color:var(--mu);gap:10px;flex-wrap:wrap}
 .ll-ov{position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:100;display:flex;justify-content:flex-end}
-.ll-dr{width:min(460px,100%);background:#fff;height:100%;padding:22px;overflow-y:auto}
-.ll-in{width:100%;height:46px;border:1px solid var(--bd);border-radius:12px;padding:0 14px;font-size:14px;background:#fff;color:var(--tx);outline:none}
+.ll-dr{width:min(490px,100%);background:#fff;height:100%;padding:20px;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.ll-in{width:100%;height:44px;border:1px solid var(--bd);border-radius:12px;padding:0 12px;font-size:14px;background:#fff;color:var(--tx);outline:none}
 .ll-in:focus{border-color:#6366F1;box-shadow:0 0 0 3px rgba(99,102,241,.15)}
-.ll-grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.ll-kv{background:#FAF8F3;border:1px solid var(--bd);border-radius:12px;padding:11px 12px}
+.ll-grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.ll-kv{background:#FAF8F3;border:1px solid var(--bd);border-radius:12px;padding:10px 12px}
 .ll-kv.full{grid-column:1 / -1}
-.ll-kv .k{font-size:11px;color:var(--mu);font-weight:600}.ll-kv .v{font-size:14px;font-weight:800;margin-top:3px;word-break:break-word}
+.ll-kv .k{font-size:11px;color:var(--mu);font-weight:600}.ll-kv .v{font-size:13.5px;font-weight:800;margin-top:3px;overflow-wrap:anywhere}
 .ll-jbox{margin-top:14px;border:1px solid var(--bd);border-radius:14px;padding:12px;background:#FAF8F3}
 .ll-jlist{margin-top:10px;max-height:240px;overflow-y:auto;display:flex;flex-direction:column;gap:7px}
-.ll-jitem{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 11px;border-radius:10px;background:#fff;border:1px solid var(--bd);cursor:pointer;text-align:left}
+.ll-jitem{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 11px;border-radius:10px;background:#fff;border:1px solid var(--bd);cursor:pointer;text-align:left;width:100%}
 .ll-jitem:hover{border-color:var(--gold)}
+.ll-builders{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:12px}
+.ll-bcard{border:1px solid var(--bd);border-radius:16px;padding:14px;background:#FAF8F3;display:flex;flex-direction:column;gap:10px}
+.ll-blegs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.ll-bleg{background:#fff;border:1px solid var(--bd);border-radius:12px;padding:9px 10px}
 .ll-pill{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;background:#fff;border:1.5px solid var(--bd);border-radius:16px;padding:12px 18px;z-index:90;box-shadow:0 12px 32px rgba(15,23,42,.18);display:flex;gap:12px;align-items:center;max-width:92vw}
 .ll-dot{width:10px;height:10px;border-radius:50%;flex:none}
 .ll-toast{background:#FEF2F2;border:1px solid #FECACA;color:#B91C1C;border-radius:12px;padding:10px 14px;margin-bottom:14px;font-size:13px;display:flex;justify-content:space-between;gap:10px}
@@ -235,47 +242,47 @@ body{overscroll-behavior-y:contain}
 .ll-lds{margin-top:10px;font-size:12.5px;color:var(--mu)}
 .ll-skel{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;width:100%;max-width:1000px;margin-top:30px}
 .ll-sk{height:120px;border-radius:18px;background:linear-gradient(100deg,#EFEBE0 30%,#FAF8F3 50%,#EFEBE0 70%);background-size:200% 100%;animation:llShim 1.4s linear infinite}
-/* tree */
-.ll-tree{--slot:84px;--upw:144px;position:fixed;inset:0;z-index:50;background:#fff;display:flex;flex-direction:column;color:var(--tx)}
-.ll-tbar{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--bd);position:relative}
-.ll-tbar h2{margin:0;font-family:var(--fd);font-size:16px;font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ll-sbox{position:relative;width:min(320px,55vw)}
+/* tree (Anti-overlap sizing for large PV/amounts) */
+.ll-tree{--slot:96px;--upw:160px;position:fixed;inset:0;z-index:50;background:#fff;display:flex;flex-direction:column;color:var(--tx)}
+.ll-tbar{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--bd);position:relative;flex-wrap:wrap}
+.ll-tbar h2{margin:0;font-family:var(--fd);font-size:15px;font-weight:600;flex:0 1 auto;min-width:70px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ll-sbox{position:relative;flex:1 1 200px;max-width:340px;margin-left:auto}
 .ll-sbox .ll-in{height:38px;padding-left:34px;font-size:13px}
 .ll-sbox svg{position:absolute;left:11px;top:11px;color:var(--mu)}
-.ll-sres{position:absolute;top:calc(100% + 6px);right:0;width:min(360px,92vw);background:#fff;border:1px solid var(--bd);border-radius:14px;box-shadow:0 14px 34px rgba(15,23,42,.16);max-height:320px;overflow-y:auto;z-index:20}
-.ll-sres div.it{padding:10px 14px;cursor:pointer;border-bottom:1px solid #F1F5F9}.ll-sres div.it:hover{background:#F8FAFC}
-.ll-crumbbar{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--bd);background:#FAF8F3}
+.ll-sres{position:absolute;top:calc(100% + 6px);right:0;width:min(380px,94vw);background:#fff;border:1px solid var(--bd);border-radius:14px;box-shadow:0 14px 34px rgba(15,23,42,.18);max-height:360px;overflow-y:auto;z-index:30}
+.ll-sres div.it{padding:10px 12px;cursor:pointer;border-bottom:1px solid #F1F5F9}.ll-sres div.it:hover{background:#F8FAFC}
+.ll-crumbbar{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--bd);background:#FAF8F3;overflow-x:auto}
 .ll-crumbs{display:flex;gap:5px;align-items:center;overflow-x:auto;flex:1;scrollbar-width:none;min-width:0}.ll-crumbs::-webkit-scrollbar{display:none}
 .ll-crumb{flex:none;border:1px solid var(--bd);background:#fff;border-radius:999px;padding:5px 10px;font-size:11.5px;font-weight:700;cursor:pointer;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--tx)}
 .ll-crumb.on{background:var(--pri);color:var(--gold2);border-color:var(--pri)}.ll-crumb.fw{opacity:.45;border-style:dashed}
 .ll-sep{color:var(--sl);flex:none;font-size:12px}
-.ll-stage{flex:1;overflow:auto;padding:12px 60px 90px 8px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+.ll-stage{flex:1;overflow:auto;padding:12px 56px 90px 10px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
 .ll-inner{width:max-content;margin:0 auto;display:flex;flex-direction:column;align-items:center}.ll-inner.left{margin:0;align-items:flex-start}
 .ll-inner.grow .ll-row{transform-origin:50% 0;animation:llGrow .18s ease-out}.ll-inner.shrink{transform-origin:50% 0;animation:llShrink .18s ease-out}
-.ll-up{width:var(--upw);display:flex;flex-direction:column;align-items:center}
+.ll-up{width:max-content;min-width:var(--upw);max-width:240px;display:flex;flex-direction:column;align-items:center}
 .ll-vline{width:0;height:var(--h,18px);border-left:2px dashed var(--line)}
-.ll-apill{width:var(--upw);height:34px;display:flex;align-items:center;gap:6px;border:2px solid var(--fc,#94A3B8);border-radius:11px;padding:0 7px;background:#fff;cursor:pointer;font-size:11px;font-weight:800;text-align:left}
-.ll-apill.t{background:#FEF2F2}.ll-apill span.n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ll-fcard{width:var(--upw);border:2px solid var(--fc,#94A3B8);border-radius:14px;padding:8px 6px;display:flex;flex-direction:column;align-items:center;background:#fff;box-shadow:0 4px 14px rgba(15,23,42,.1);position:relative;text-align:center}
+.ll-apill{min-width:var(--upw);max-width:220px;min-height:34px;display:flex;align-items:center;gap:6px;border:2px solid var(--fc,#94A3B8);border-radius:11px;padding:4px 8px;background:#fff;cursor:pointer;font-size:11px;font-weight:800;text-align:left}
+.ll-apill.t{background:#FEF2F2}.ll-apill span.n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ll-fcard{min-width:var(--upw);max-width:230px;border:2px solid var(--fc,#94A3B8);border-radius:14px;padding:8px 8px;display:flex;flex-direction:column;align-items:center;background:#fff;box-shadow:0 4px 14px rgba(15,23,42,.1);position:relative;text-align:center}
 .ll-fcard.t{background:#FEF2F2}
-.ll-fcard .nm{font-size:12.5px;font-weight:800;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:5px}
-.ll-fcard .id{font-size:10px;color:var(--mu);margin-top:1px}
-.ll-fcard .inf{position:absolute;top:5px;right:5px;width:24px;height:24px;border-radius:50%;border:0;background:#F1F2F6;color:var(--mu);display:grid;place-items:center;cursor:pointer;padding:0}
+.ll-fcard .nm{font-size:12.5px;font-weight:800;max-width:100%;overflow-wrap:anywhere;line-height:1.25;margin-top:5px}
+.ll-fcard .id{font-size:10px;color:var(--mu);margin-top:2px;overflow-wrap:anywhere;line-height:1.25}
+.ll-fcard .inf{position:absolute;top:5px;right:5px;width:22px;height:22px;border-radius:50%;border:0;background:#F1F2F6;color:var(--mu);display:grid;place-items:center;cursor:pointer;padding:0}
 .ll-row{display:flex;align-items:flex-start;position:relative}
 .ll-spine{position:absolute;top:0;height:0;border-top:2px dashed var(--line)}
-.ll-col{--stub:20px;position:relative;display:flex;flex-direction:column;align-items:center;padding:var(--stub) 4px 0}
+.ll-col{--stub:20px;position:relative;display:flex;flex-direction:column;align-items:center;padding:var(--stub) 5px 0}
 .ll-st{position:absolute;top:0;left:50%;height:var(--stub);border-left:2px dashed var(--line)}
 .ll-hl{position:absolute;top:0;left:0;right:0;border-top:2px dashed var(--line)}.ll-hl.f{left:50%}.ll-hl.l{right:50%}
-.ll-node{width:calc(var(--slot) - 8px);border:2px solid var(--fc,#94A3B8);border-radius:12px;padding:5px 3px;background:#fff;display:flex;flex-direction:column;align-items:center;cursor:pointer;position:relative;z-index:1;text-align:center;transition:transform .1s}
+.ll-node{width:calc(var(--slot) - 8px);min-height:84px;border:2px solid var(--fc,#94A3B8);border-radius:12px;padding:6px 4px;background:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;cursor:pointer;position:relative;z-index:1;text-align:center;transition:transform .1s}
 .ll-node:active{transform:scale(.95)}.ll-node.t{background:#FEF2F2}
-.ll-node .nm{font-size:10.5px;font-weight:800;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:4px}
-.ll-node .id{font-size:9px;color:var(--mu);line-height:1.2}
-.ll-tag{margin-top:3px;font-size:9px;font-weight:800;padding:1px 6px;border-radius:999px;background:#F1F2F6;color:var(--mu);white-space:nowrap}
+.ll-node .nm{font-size:10px;font-weight:800;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.2;margin-top:2px}
+.ll-node .id{font-size:8.5px;color:var(--mu);line-height:1.15;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ll-tag{margin-top:2px;font-size:8.5px;font-weight:800;padding:2px 5px;border-radius:999px;background:#F1F2F6;color:var(--mu);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.15}
 .ll-tag.g{background:#DCFCE7;color:#15803D}.ll-tag.r{background:#FEE2E2;color:#B91C1C}
-.ll-kidhint{font-size:9px;color:#0369A1;font-weight:800;margin-top:2px}
-.ll-more{min-width:34px;height:34px;padding:0 8px;border-radius:17px;border:1.5px dashed #94A3B8;background:#fff;color:var(--mu);font-size:11px;font-weight:800;cursor:pointer;position:relative;z-index:1}
-.ll-rail{position:fixed;right:2px;top:50%;transform:translateY(-50%);height:min(60vh,400px);width:54px;z-index:60;touch-action:none;cursor:ns-resize;user-select:none}
-.ll-rtrack{position:absolute;left:25px;top:16px;bottom:16px;width:4px;border-radius:4px;background:#E2E8F0}
+.ll-kidhint{font-size:8.5px;color:#0369A1;font-weight:800;margin-top:1px;line-height:1.15;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ll-more{min-width:36px;height:34px;padding:0 8px;border-radius:17px;border:1.5px dashed #94A3B8;background:#fff;color:var(--mu);font-size:11px;font-weight:800;cursor:pointer;position:relative;z-index:1}
+.ll-rail{position:fixed;right:2px;top:50%;transform:translateY(-50%);height:min(60vh,400px);width:50px;z-index:60;touch-action:none;cursor:ns-resize;user-select:none}
+.ll-rtrack{position:absolute;left:24px;top:16px;bottom:16px;width:4px;border-radius:4px;background:#E2E8F0}
 .ll-rfill{position:absolute;left:0;top:0;width:100%;border-radius:4px;background:var(--pri)}
 .ll-tick{position:absolute;left:-3px;width:10px;height:10px;border-radius:50%;background:#fff;border:2px solid #CBD5E1;transform:translateY(-50%)}.ll-tick.on{border-color:var(--pri)}
 .ll-thumb{position:absolute;left:-11px;width:26px;height:26px;border-radius:50%;background:var(--pri);border:3px solid #fff;box-shadow:0 2px 10px rgba(15,23,42,.4);transform:translateY(-50%)}.ll-thumb.s{transition:top .15s}
@@ -287,46 +294,50 @@ body{overscroll-behavior-y:contain}
 @keyframes llRing{from{transform:scale(.85);opacity:.9}to{transform:scale(1.5);opacity:0}}
 @keyframes llBar{from{width:6%}to{width:96%}}
 @keyframes llShim{to{background-position:-200% 0}}
-@media (min-width:761px){.ll-tree{--slot:112px;--upw:176px}}
+@media (min-width:761px){.ll-tree{--slot:122px;--upw:184px}}
 @media (prefers-reduced-motion:reduce){.ll *,.lc *{animation-duration:.01ms!important;animation-iteration-count:1!important;transition:none!important}}
 @media (max-width:760px){
-  .ll{padding:10px}
-  .ll-head{padding:16px 14px;border-radius:18px}
-  .ll-h1{font-size:19px;white-space:normal}
+  .ll-tabs{grid-template-columns:repeat(2,1fr)}
+  .ll-head{padding:14px;border-radius:18px}
+  .ll-h1{font-size:18px;white-space:normal}
   .ll-acts{width:100%}.ll-acts .ll-btn{flex:1}
-  .ll-tab{gap:5px;font-size:13px}
+  .ll-tab{font-size:12px;height:40px}
   .ll-stats{grid-template-columns:1fr 1fr;gap:10px}
-  .ll-stat{padding:14px}.ll-stat .v{font-size:22px}
+  .ll-stat{padding:12px}.ll-stat .v{font-size:20px}
   .ll-stat.dk{grid-column:1 / -1}
-  .ll-sec{padding:14px}
-  .ll-sbox{width:auto;flex:1}
+  .ll-sec{padding:13px}
+  .ll-blegs{grid-template-columns:1fr}
   .ll-ov{align-items:flex-end}.ll-dr{width:100%;height:auto;max-height:90vh;border-radius:22px 22px 0 0}
+}
+@media (max-width:440px){
+  .ll-stats{grid-template-columns:1fr}
+  .ll-grid2{grid-template-columns:1fr}
 }
 
 /* ================= LOGIN ================= */
 .lc{--ink:#151a3a;--ink2:#4a5174;--ink3:#6b7296;--line:rgba(120,130,190,.24);--gold:#C9A24B;
-  position:fixed;inset:0;z-index:110;overflow-y:auto;display:flex;align-items:center;justify-content:center;padding:20px;color:var(--ink);font-family:'Manrope',system-ui,sans-serif;
+  position:fixed;inset:0;z-index:110;overflow-y:auto;display:flex;align-items:center;justify-content:center;padding:16px;color:var(--ink);font-family:'Manrope',system-ui,sans-serif;
   background:radial-gradient(800px 500px at 0% 0%,#1B2050 0,transparent 70%),radial-gradient(700px 500px at 100% 100%,rgba(201,162,75,.3) 0,transparent 65%),#0B0E26}
 .lc,.lc *{box-sizing:border-box}.lc button,.lc input{font-family:inherit}
-.lc-x{position:absolute;top:max(16px,env(safe-area-inset-top));right:16px;width:44px;height:44px;border-radius:50%;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08);color:#fff;display:grid;place-items:center;cursor:pointer}
-.lc-card{position:relative;width:min(460px,100%);padding:clamp(24px,4vw,38px);border-radius:30px;background:#fff;box-shadow:0 40px 80px -30px rgba(0,0,0,.7)}
+.lc-x{position:absolute;top:max(14px,env(safe-area-inset-top));right:14px;width:42px;height:42px;border-radius:50%;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08);color:#fff;display:grid;place-items:center;cursor:pointer}
+.lc-card{position:relative;width:min(460px,100%);padding:clamp(20px,4vw,36px);border-radius:28px;background:#fff;box-shadow:0 40px 80px -30px rgba(0,0,0,.7)}
 .lc-card::before{content:"";position:absolute;top:0;left:14%;right:14%;height:3px;border-radius:0 0 4px 4px;background:linear-gradient(90deg,transparent,var(--gold),transparent)}
-.lc-emblem{width:58px;height:58px;border-radius:20px;display:grid;place-items:center;color:#3B2A00;margin-bottom:18px;background:linear-gradient(135deg,#F7E7B4,#D9B45A);box-shadow:0 14px 26px -12px rgba(201,162,75,.9)}
-.lc-card h2{margin:0;font-family:'Sora','Manrope',sans-serif;font-size:24px;font-weight:600;letter-spacing:-.02em}
-.lc-card .tag{margin:8px 0 24px;font-size:14.5px;line-height:1.55;color:var(--ink3)}
-.lc-field{margin-bottom:16px}.lc-field label{display:block;margin-bottom:8px;font-size:13px;font-weight:700;color:var(--ink2)}
-.lc-inw{position:relative}.lc-inw>svg.lead{position:absolute;left:16px;top:50%;transform:translateY(-50%);color:var(--ink3);pointer-events:none}
-.lc-input{width:100%;height:56px;border-radius:16px;border:1.5px solid var(--line);background:#f8f9fe;color:var(--ink);font-size:16px;font-weight:600;padding:0 50px 0 48px;outline:none}
+.lc-emblem{width:54px;height:54px;border-radius:18px;display:grid;place-items:center;color:#3B2A00;margin-bottom:16px;background:linear-gradient(135deg,#F7E7B4,#D9B45A);box-shadow:0 14px 26px -12px rgba(201,162,75,.9)}
+.lc-card h2{margin:0;font-family:'Sora','Manrope',sans-serif;font-size:22px;font-weight:600;letter-spacing:-.02em}
+.lc-card .tag{margin:8px 0 20px;font-size:14px;line-height:1.55;color:var(--ink3)}
+.lc-field{margin-bottom:14px}.lc-field label{display:block;margin-bottom:7px;font-size:13px;font-weight:700;color:var(--ink2)}
+.lc-inw{position:relative}.lc-inw>svg.lead{position:absolute;left:15px;top:50%;transform:translateY(-50%);color:var(--ink3);pointer-events:none}
+.lc-input{width:100%;height:52px;border-radius:16px;border:1.5px solid var(--line);background:#f8f9fe;color:var(--ink);font-size:15.5px;font-weight:600;padding:0 48px 0 46px;outline:none}
 .lc-input:focus{border-color:#4f6bff;background:#fff;box-shadow:0 0 0 4px rgba(79,107,255,.16)}
-.lc-eye{position:absolute;right:7px;top:50%;transform:translateY(-50%);width:42px;height:42px;border:0;border-radius:12px;background:transparent;color:var(--ink3);display:grid;place-items:center;cursor:pointer}
-.lc-error{margin:2px 0 16px;padding:12px 14px;border-radius:14px;font-size:13.5px;font-weight:600;color:#a3203f;background:#fff6f8;border:1px solid #ffd0da}
-.lc-cta{width:100%;height:58px;border:0;border-radius:999px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px;font-size:16px;font-weight:700;color:#fff;margin-top:8px;background:linear-gradient(135deg,#12163A,#2B2461);box-shadow:0 16px 28px -14px rgba(18,22,58,.95)}
+.lc-eye{position:absolute;right:7px;top:50%;transform:translateY(-50%);width:40px;height:40px;border:0;border-radius:12px;background:transparent;color:var(--ink3);display:grid;place-items:center;cursor:pointer}
+.lc-error{margin:2px 0 14px;padding:12px 14px;border-radius:14px;font-size:13px;font-weight:600;color:#a3203f;background:#fff6f8;border:1px solid #ffd0da}
+.lc-cta{width:100%;height:54px;border:0;border-radius:999px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px;font-size:15.5px;font-weight:700;color:#fff;margin-top:8px;background:linear-gradient(135deg,#12163A,#2B2461);box-shadow:0 16px 28px -14px rgba(18,22,58,.95)}
 .lc-cta:disabled{opacity:.7;cursor:progress}
 .lc-spin{width:18px;height:18px;border-radius:50%;border:3px solid rgba(255,255,255,.35);border-top-color:#fff;animation:llSpin .8s linear infinite}
-.lc-trust{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:22px}
-.lc-trust div{display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px 6px;border-radius:16px;text-align:center;font-size:12px;font-weight:700;line-height:1.3;color:var(--ink2);background:#FAF6EA;border:1px solid #EEE3C2}
+.lc-trust{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:20px}
+.lc-trust div{display:flex;flex-direction:column;align-items:center;gap:5px;padding:10px 6px;border-radius:14px;text-align:center;font-size:11.5px;font-weight:700;line-height:1.3;color:var(--ink2);background:#FAF6EA;border:1px solid #EEE3C2}
 .lc-trust svg{color:#8A6A1F}
-.lc-note{margin-top:16px;text-align:center;font-size:12.5px;line-height:1.55;color:var(--ink3)}
+.lc-note{margin-top:14px;text-align:center;font-size:12px;line-height:1.5;color:var(--ink3)}
 .lc :focus-visible{outline:3px solid rgba(201,162,75,.7);outline-offset:3px}
 `;
 
@@ -448,7 +459,9 @@ const getStatus = (n) => {
   const ring = getRing(n);
   if (ring.label === 'Terminated') return { ...ring, cls: 'r', tag: 'Terminated' };
   const pv = Number(n.self_pv ?? n.current_pv ?? 0);
-  return { ...ring, cls: pv > 0 ? 'g' : '', tag: `${formatNumber(pv)} PV` };
+  const grp = Number(n.total_group_pv ?? 0);
+  const shownPv = pv > 0 ? pv : grp;
+  return { ...ring, cls: shownPv > 0 ? 'g' : '', tag: `${formatNumber(shownPv)} PV` };
 };
 
 const Branch = ({ index, count }) => (
@@ -505,11 +518,11 @@ function Subtree({ node, chain, index, count, level, plan, getKids, onPick }) {
       <Branch index={index} count={count} />
       <div className={`ll-node${st.cls === 'r' ? ' t' : ''}`} style={{ '--fc': st.color }} role="button" tabIndex={0}
         onClick={() => onPick(chain)} onKeyDown={(e) => { if (e.key === 'Enter') onPick(chain); }}>
-        <Avatar name={node.name} id={id} photoUrl={node.photo_url} color={st.color} size={34} fontSize={11} />
-        <div className="nm">{node.name || `#${id}`}</div>
-        <div className="id">{id}</div>
-        <span className={`ll-tag ${st.cls}`}>{st.tag}</span>
-        {!showKids && kc > 0 && <span className="ll-kidhint">↓ {kc}</span>}
+        <Avatar name={node.name} id={id} photoUrl={node.photo_url} color={st.color} size={32} fontSize={10.5} />
+        <div className="nm" title={node.name || `#${id}`}>{node.name || `#${id}`}</div>
+        <div className="id">ID {id}</div>
+        <span className={`ll-tag ${st.cls}`} title={st.tag}>{st.tag}</span>
+        {!showKids && kc > 0 && <span className="ll-kidhint">↓ {formatNumber(kc)}</span>}
       </div>
       {slots > 0 && (
         <>
@@ -601,8 +614,8 @@ function TreeScreen({
     if (stageRef.current) stageRef.current.scrollTo(0, 0);
   }, [fid]);
 
-  const slot = winW < 761 ? 84 : 112;
-  const upW = winW < 761 ? 144 : 176;
+  const slot = winW < 761 ? 96 : 122;
+  const upW = winW < 761 ? 160 : 184;
   const availW = winW - 68;
   const plan = buildPlan(focus, getKids, availW, slot, visible, crawlRunning);
   const needKey = plan.need.join(',');
@@ -624,6 +637,7 @@ function TreeScreen({
   const ancestors = trail.slice(Math.max(0, idx - 2), idx);
   const hiddenAbove = Math.max(0, idx - 2);
   const selfPv = Number(focus.self_pv ?? focus.current_pv ?? 0);
+  const grpPv = Number(focus.total_group_pv ?? 0);
 
   return (
     <div className="ll-tree" style={{ '--slot': `${slot}px`, '--upw': `${upW}px` }}>
@@ -632,15 +646,15 @@ function TreeScreen({
         <h2>Your Group</h2>
         <div className="ll-sbox">
           <Search size={16} />
-          <input className="ll-in" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name or ID"
+          <input className="ll-in" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, ID or mobile..."
             onFocus={() => setSearchFocus(true)} onBlur={() => setTimeout(() => setSearchFocus(false), 180)} />
-          {searchFocus && search.trim().length >= 2 && (
+          {searchFocus && search.trim().length >= 1 && (
             <div className="ll-sres" onPointerDown={(e) => e.preventDefault()}>
               {searching && <div style={{ padding: 12, fontSize: 12, color: COLORS.mu }}>Searching...</div>}
               {!searching && results.length === 0 && <div style={{ padding: 12, fontSize: 12, color: COLORS.mu }}>No members found.</div>}
               {results.map((r) => {
                 const isTerm = Number(r.status ?? 1) === 0;
-                const rPv = Number(r.self_pv ?? r.current_pv ?? 0);
+                const rPv = Number(r.total_group_pv ?? r.self_pv ?? r.current_pv ?? 0);
                 return (
                   <div key={nid(r)} className="it" onClick={() => onPickResult(r)}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
@@ -649,12 +663,15 @@ function TreeScreen({
                       </div>
                       {r.leg_type && <span className="ll-chip t" style={{ padding: '2px 8px', fontSize: 10 }}>{r.leg_type}</span>}
                     </div>
-                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 3, fontSize: 11, color: COLORS.mu }}>
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 3, fontSize: 11, color: COLORS.mu }}>
                       <span>ID {nid(r)}</span>
                       <span>•</span>
                       <span style={{ color: isTerm ? COLORS.red : rPv > 0 ? COLORS.green : COLORS.mu, fontWeight: 700 }}>
                         {isTerm ? 'Terminated' : `${formatNumber(rPv)} PV`}
                       </span>
+                      {Array.isArray(r.legs) && r.legs.length > 0 && (
+                        <span>• {r.legs.slice(0, 2).map((l) => `${l.leg}: ${formatNumber(l.pv)}`).join(' | ')}</span>
+                      )}
                     </div>
                   </div>
                 );
@@ -708,13 +725,18 @@ function TreeScreen({
             })}
 
             <div className={`ll-fcard${st.cls === 'r' ? ' t' : ''}`} style={{ '--fc': st.color }}>
-              <button type="button" className="inf" aria-label="View profile" onClick={() => onProfile(focus)}><Info size={14} /></button>
-              <Avatar name={focus.name} id={fid} photoUrl={focus.photo_url} color={st.color} size={40} fontSize={13} />
+              <button type="button" className="inf" aria-label="View profile" onClick={() => onProfile(focus)}><Info size={13} /></button>
+              <Avatar name={focus.name} id={fid} photoUrl={focus.photo_url} color={st.color} size={38} fontSize={12.5} />
               <div className="nm">{focus.name || `Associate #${fid}`}{idx === 0 ? ' (You)' : ''}</div>
-              <div className="id">ID {fid}{focus.max_pin ? ` • ${focus.max_pin}` : ''}{focus.curr_pin ? ` • ${focus.curr_pin}` : ''}</div>
-              <div style={{ display: 'flex', gap: 4, marginTop: 4, flexWrap: 'wrap', justifyContent: 'center' }}>
-                <span className={`ll-tag ${st.cls}`} style={{ marginTop: 0 }}>{st.cls === 'r' ? 'Terminated' : `Self ${formatNumber(selfPv)} PV`}</span>
-                {kids && <span className="ll-tag" style={{ marginTop: 0 }}>{kids.length} direct</span>}
+              <div className="id">ID {fid}{focus.max_pin ? ` • ${focus.max_pin}` : ''}</div>
+              <div style={{ display: 'flex', gap: 4, marginTop: 5, flexWrap: 'wrap', justifyContent: 'center' }}>
+                <span className={`ll-tag ${st.cls}`} style={{ marginTop: 0 }}>
+                  {st.cls === 'r' ? 'Terminated' : `Self ${formatNumber(selfPv)} PV`}
+                </span>
+                {grpPv > 0 && (
+                  <span className="ll-tag" style={{ marginTop: 0 }}>Grp {formatNumber(grpPv)} PV</span>
+                )}
+                {kids && <span className="ll-tag" style={{ marginTop: 0 }}>{formatNumber(kids.length)} direct</span>}
               </div>
             </div>
             {kids && kids.length > 0 && <div className="ll-vline" style={{ '--h': '18px' }} />}
@@ -747,7 +769,7 @@ function TreeScreen({
 
           {kids && kids.length > visible && (
             <button type="button" className="ll-btn" style={{ marginTop: 16 }} onClick={() => setVisible((v) => v + TREE_PAGE)}>
-              Show more ({kids.length - visible} left)
+              Show more ({formatNumber(kids.length - visible)} left)
             </button>
           )}
         </div>
@@ -767,7 +789,7 @@ const MatrixRow = memo(function MatrixRow({ row, months }) {
   return (
     <tr>
       <td className="sl">
-        <div style={{ fontWeight: 800 }}>{row.name}</div>
+        <div style={{ fontWeight: 800, overflow: 'hidden', textOverflow: 'ellipsis' }}>{row.name}</div>
         <div style={{ fontSize: 11, color: COLORS.mu, marginTop: 2 }}>ID {row.buyer_id}{row.leg_type ? ` • ${row.leg_type}` : ''}</div>
         <div style={{ fontSize: 10, color: '#0369A1', marginTop: 1 }}>KYC: {formatKyc(row.kyc_status)}</div>
       </td>
@@ -777,13 +799,13 @@ const MatrixRow = memo(function MatrixRow({ row, months }) {
         const amt = row.monthly_purchase_amt?.[m] ?? (i === 0 ? row.repurchase_amt || 0 : 0);
         return (
           <td key={m} className="num">
-            <div style={{ fontWeight: 800, fontSize: i === 0 ? 14 : 13, color: Number(pv) > 0 ? (i === 0 ? COLORS.green : '#0F1226') : COLORS.slate }}>{formatNumber(pv)} PV</div>
+            <div style={{ fontWeight: 800, fontSize: i === 0 ? 13.5 : 12.5, color: Number(pv) > 0 ? (i === 0 ? COLORS.green : '#0F1226') : COLORS.slate }}>{formatNumber(pv)} PV</div>
             <div style={{ fontSize: 11, color: COLORS.mu, marginTop: 2 }}>₹ {formatNumber(amt)}</div>
           </td>
         );
       })}
       <td className="sr">
-        <div style={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
+        <div style={{ display: 'flex', gap: 6, justifyContent: 'center' }}>
           {dial.length >= 10
             ? <a className="ll-round" href={`tel:+${wa || dial}`} title="Call"><Phone size={14} /></a>
             : <span className="ll-round off"><Phone size={14} /></span>}
@@ -880,6 +902,7 @@ export default function LifelinesPage() {
   const [selectedMember, setSelectedMember] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [joiningLegTab, setJoiningLegTab] = useState('all');
+  const [historyMonthFilter, setHistoryMonthFilter] = useState('all');
 
   const [assistantQuery, setAssistantQuery] = useState('');
   const [reportInput, setReportInput] = useState('');
@@ -897,6 +920,7 @@ export default function LifelinesPage() {
   const [selectedYear, setSelectedYear] = useState(String(nowD.getFullYear()));
   const [selectedMonth, setSelectedMonth] = useState(String(nowD.getMonth() + 1).padStart(2, '0'));
   const [selectedLegFilter, setSelectedLegFilter] = useState('all');
+  const [builderSearch, setBuilderSearch] = useState('');
   const [gate, setGate] = useState(Boolean(initialId));
   const [pull, setPull] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
@@ -980,6 +1004,7 @@ export default function LifelinesPage() {
     setAssistantQuery('');
     setReportInput('');
     setSelectedLegFilter('all');
+    setBuilderSearch('');
     setSyncing(false);
     setLiveBanner('');
     setLoadError('');
@@ -1082,7 +1107,6 @@ export default function LifelinesPage() {
         }
       }
 
-      // Always load current DB snapshot immediately (even while background sync runs)
       await Promise.allSettled([
         loadOverview(id, sid),
         loadAssistant(id, assistantQueryRef.current, `${selectedYear}${selectedMonth}`, sid)
@@ -1101,7 +1125,7 @@ export default function LifelinesPage() {
 
   useEffect(() => {
     const q = reportInput.trim();
-    const t = setTimeout(() => setAssistantQuery(q), 450);
+    const t = setTimeout(() => setAssistantQuery(q), 350);
     return () => clearTimeout(t);
   }, [reportInput]);
 
@@ -1111,9 +1135,8 @@ export default function LifelinesPage() {
     loadAssistant(activeIdRef.current, assistantQuery, monthKey, sessionRef.current);
   }, [assistantQuery, monthKey, loadAssistant]);
 
-  // Auto-load Reports tab if user switches to it while empty
   useEffect(() => {
-    if (activeTab === 'assistant' && activeBuyerId && !loadingAssistant && matrixData.length === 0) {
+    if ((activeTab === 'assistant' || activeTab === 'builders') && activeBuyerId && !loadingAssistant && matrixData.length === 0) {
       loadAssistant(activeBuyerId, assistantQueryRef.current, monthKey, sessionRef.current);
     }
   }, [activeTab, activeBuyerId, loadingAssistant, matrixData.length, monthKey, loadAssistant]);
@@ -1128,7 +1151,6 @@ export default function LifelinesPage() {
   }, [loadAll]);
   useEffect(() => { syncCompleteRef.current = handleSyncComplete; }, [handleSyncComplete]);
 
-  // Listen for real-time new joinings detected by scraper
   useEffect(() => {
     const socket = getActiveSocket();
     if (!socket || !activeBuyerId) return undefined;
@@ -1169,25 +1191,52 @@ export default function LifelinesPage() {
     return () => clearInterval(timer);
   }, [syncing, activeBuyerId, loadOverview]);
 
+  // Ultra-fast flexible search (ID, name tokens, compact name, mobile, district)
   useEffect(() => {
     const q = search.trim();
-    if (q.length < 2 || !activeBuyerId) { setSearchResults([]); return undefined; }
+    if (q.length < 1 || !activeBuyerId) { setSearchResults([]); return undefined; }
     const sid = sessionRef.current;
+    const qLower = q.toLowerCase();
+    const compactQ = qLower.replace(/[^a-z0-9]/g, '');
+    const tokens = qLower.split(/\s+/).filter(Boolean);
+    const digits = q.replace(/\D/g, '');
+
+    const localQuickMatches = matrixData
+      .filter((r) => {
+        const idStr = String(r.buyer_id || '');
+        const nm = String(r.name || '').toLowerCase();
+        const cmp = nm.replace(/[^a-z0-9]/g, '');
+        const mob = String(r.mobile_no || '').replace(/\D/g, '');
+        const dist = String(r.district || '').toLowerCase();
+        const combo = `${idStr} ${nm} ${dist}`;
+        return (
+          (digits && (idStr.includes(digits) || mob.includes(digits))) ||
+          nm.includes(qLower) ||
+          (compactQ && cmp.includes(compactQ)) ||
+          (tokens.length > 0 && tokens.every((t) => combo.includes(t)))
+        );
+      })
+      .slice(0, 12);
+
+    if (localQuickMatches.length > 0) {
+      setSearchResults(localQuickMatches);
+    }
+
     const timer = setTimeout(async () => {
       setSearching(true);
       try {
         const json = await searchLifelines(activeBuyerId, q);
         if (sid !== sessionRef.current) return;
         const list = Array.isArray(json?.data) ? json.data : json?.data?.results || [];
-        setSearchResults(list.slice(0, 20));
+        setSearchResults(list.length > 0 ? list.slice(0, 25) : localQuickMatches);
       } catch (e) {
-        if (sid === sessionRef.current) setSearchResults([]);
+        if (sid === sessionRef.current) setSearchResults(localQuickMatches);
       } finally {
         if (sid === sessionRef.current) setSearching(false);
       }
-    }, 350);
+    }, 180);
     return () => clearTimeout(timer);
-  }, [search, activeBuyerId]);
+  }, [search, activeBuyerId, matrixData]);
 
   useEffect(() => {
     if (!drawerOpen) return undefined;
@@ -1322,7 +1371,8 @@ export default function LifelinesPage() {
       if (sid !== sessionRef.current) return;
       if (json?.success) {
         setJoiningLegTab('all');
-        setSelectedMember(json.data);
+        setHistoryMonthFilter('all');
+        setSelectedMember({ ...node, ...(json.data || {}) });
         setDrawerOpen(true);
       }
     } catch (e) {
@@ -1389,6 +1439,23 @@ export default function LifelinesPage() {
     [filteredRows, matrixPage]
   );
 
+  // Active Network Builders: members who are active and have business/downline in both legs
+  const activeBuildersList = useMemo(() => {
+    const q = builderSearch.trim().toLowerCase();
+    return matrixData.filter((r) => {
+      if (Number(r.status ?? 1) === 0) return false;
+      const pvVal = Number(r.current_month_pv ?? r.self_pv ?? 0);
+      const grpVal = Number(r.total_pv ?? r.total_group_pv ?? 0);
+      const hasOwnActivity = pvVal > 0 || grpVal > 0 || Number(r.repurchase_amt ?? 0) > 0;
+      const legsArr = Array.isArray(r.legs) ? r.legs : [];
+      const activeLegs = legsArr.filter((l) => Number(l.pv ?? 0) > 0 || Number(l.members ?? 0) > 0);
+      const qualifies = activeLegs.length >= 2 || (hasOwnActivity && grpVal >= 500);
+      if (!qualifies) return false;
+      if (!q) return true;
+      return `${r.buyer_id} ${r.name || ''} ${r.district || ''} ${r.leg_type || ''}`.toLowerCase().includes(q);
+    });
+  }, [matrixData, builderSearch]);
+
   const memberPhone = toWhatsappNumber(selectedMember?.mobile || selectedMember?.mobile_no);
   const memberJoinings = useMemo(
     () =>
@@ -1402,6 +1469,29 @@ export default function LifelinesPage() {
     [selectedMember]
   );
 
+  const memberLegsBreakdown = useMemo(() => {
+    if (!selectedMember) return [];
+    if (Array.isArray(selectedMember.legs) && selectedMember.legs.length > 0) {
+      return selectedMember.legs;
+    }
+    const items = [];
+    if (selectedMember.legA) items.push(selectedMember.legA);
+    if (selectedMember.legB) items.push(selectedMember.legB);
+    return items;
+  }, [selectedMember]);
+
+  const memberHistoryMonths = useMemo(() => {
+    const list = [];
+    const now = new Date();
+    for (let i = 0; i < 6; i += 1) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const key = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const label = d.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+      list.push({ key, label });
+    }
+    return list;
+  }, []);
+
   const memberInfoCards = useMemo(() => {
     if (!selectedMember) return [];
     const sponsorVal = formatPersonLabel(selectedMember.sponsor_name, selectedMember.sponsor_id);
@@ -1409,11 +1499,12 @@ export default function LifelinesPage() {
     const joinVal = formatJoinDate(selectedMember.join_date);
     const locationVal = [selectedMember.district, selectedMember.state].filter(Boolean).join(', ');
     const maxPinVal = selectedMember.max_pin || (selectedMember.highest_pin && selectedMember.highest_pin !== 'ASSOCIATE BUYER' ? selectedMember.highest_pin : '');
+    const grpPvVal = selectedMember.total_group_pv ?? selectedMember.total_pv ?? 0;
 
     const cards = [
       { k: 'Self PV', v: `${formatNumber(selectedMember.self_pv)} PV` },
+      { k: 'Group PV', v: `${formatNumber(grpPvVal)} PV` },
       { k: 'Self Purchase', v: `₹ ${formatNumber(selectedMember.repurchase_amt)}` },
-      { k: 'Group PV', v: `${formatNumber(selectedMember.total_group_pv)} PV` },
       { k: 'Direct Downlines', v: formatNumber(selectedMember.children_count) }
     ];
     if (sponsorVal) cards.push({ k: 'Sponsor', v: sponsorVal, full: true });
@@ -1445,15 +1536,25 @@ export default function LifelinesPage() {
   }, [memberJoinings]);
 
   const displayedJoinings = useMemo(() => {
-    if (joiningLegTab === 'all') return memberJoinings.allJoinings || [];
-    if (joiningLegTab === 'A' && memberJoinings.legA?.joinings) return memberJoinings.legA.joinings;
-    if (joiningLegTab === 'B' && memberJoinings.legB?.joinings) return memberJoinings.legB.joinings;
-    const byLegEntry = memberJoinings.byLeg?.[joiningLegTab];
-    if (byLegEntry?.joinings) return byLegEntry.joinings;
-    return (memberJoinings.allJoinings || []).filter(
-      (j) => String(j.leg_code || '').toUpperCase() === String(joiningLegTab).toUpperCase()
-    );
-  }, [joiningLegTab, memberJoinings]);
+    let baseList = memberJoinings.allJoinings || [];
+    if (joiningLegTab === 'A' && memberJoinings.legA?.joinings) baseList = memberJoinings.legA.joinings;
+    else if (joiningLegTab === 'B' && memberJoinings.legB?.joinings) baseList = memberJoinings.legB.joinings;
+    else if (joiningLegTab !== 'all') {
+      const byLegEntry = memberJoinings.byLeg?.[joiningLegTab];
+      baseList = byLegEntry?.joinings || baseList.filter(
+        (j) => String(j.leg_code || j.leg_type || '').toUpperCase().includes(String(joiningLegTab).toUpperCase())
+      );
+    }
+    if (historyMonthFilter !== 'all') {
+      baseList = baseList.filter((j) => {
+        const dt = parseDateLooseClient(j.join_date);
+        if (!dt) return false;
+        const k = `${dt.getFullYear()}${String(dt.getMonth() + 1).padStart(2, '0')}`;
+        return k === historyMonthFilter;
+      });
+    }
+    return baseList;
+  }, [joiningLegTab, historyMonthFilter, memberJoinings]);
 
   const years = useMemo(() => Array.from({ length: 5 }, (_, i) => String(new Date().getFullYear() - i)), []);
 
@@ -1485,7 +1586,7 @@ export default function LifelinesPage() {
         {/* HEADER */}
         <header className="ll-card ll-head">
           <div className="ll-who">
-            <Avatar name={rootIdentity.name} id={activeBuyerId} photoUrl={photoUrl} color="#D9B45A" size={56} fontSize={18} />
+            <Avatar name={rootIdentity.name} id={activeBuyerId} photoUrl={photoUrl} color="#D9B45A" size={54} fontSize={17} />
             <div style={{ minWidth: 0 }}>
               <div className="ll-eyebrow">
                 {crawlRunning ? (<><span className="ll-live" />Updating live from RCM</>) : (<><Crown size={13} />RCM Your Group</>)}
@@ -1518,9 +1619,10 @@ export default function LifelinesPage() {
         {/* TABS */}
         <nav className="ll-card ll-tabs" role="tablist">
           {[
-            { key: 'overview', label: 'Overview', icon: <Activity size={17} /> },
-            { key: 'tree', label: 'Your Group', icon: <TreePine size={17} /> },
-            { key: 'assistant', label: 'Reports', icon: <Sparkles size={17} /> }
+            { key: 'overview', label: 'Overview', icon: <Activity size={16} /> },
+            { key: 'tree', label: 'Your Group', icon: <TreePine size={16} /> },
+            { key: 'builders', label: 'Active Builders', icon: <Award size={16} /> },
+            { key: 'assistant', label: 'Reports', icon: <Sparkles size={16} /> }
           ].map((tab) => (
             <button key={tab.key} type="button" role="tab" aria-selected={activeTab === tab.key}
               className={`ll-tab${activeTab === tab.key ? ' on' : ''}`} onClick={() => setActiveTab(tab.key)}>
@@ -1611,18 +1713,18 @@ export default function LifelinesPage() {
                   const headId = leg.head_id || leg.buyer_id;
                   return (
                     <button type="button" key={headId || i} className="ll-leg" onClick={() => openLeg(leg)}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
-                        <Avatar name={leg.head_name || leg.name} id={headId} photoUrl={leg.photo_url} color={COLORS.green} size={44} fontSize={14} />
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: '1 1 170px' }}>
+                        <Avatar name={leg.head_name || leg.name} id={headId} photoUrl={leg.photo_url} color={COLORS.green} size={42} fontSize={14} />
                         <div style={{ minWidth: 0 }}>
-                          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                          <div style={{ display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
                             <span className="ll-chip t">Leg {letter}</span>
                             {leg.highest_pin && <span className="ll-chip g">{leg.highest_pin}</span>}
                           </div>
-                          <div style={{ fontSize: 15, fontWeight: 800, marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis' }}>{leg.head_name || leg.name}</div>
+                          <div style={{ fontSize: 14.5, fontWeight: 800, marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{leg.head_name || leg.name}</div>
                           <div style={{ fontSize: 11, color: COLORS.mu, marginTop: 1 }}>ID {headId}</div>
                         </div>
                       </div>
-                      <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <div style={{ textAlign: 'right', flexShrink: 0 }}>
                         <div className="ll-pv">{formatNumber(leg.total_leg_subtree_pv ?? leg.pv)}<small>PV</small></div>
                         <div className="ll-rs">₹ {formatNumber(leg.total_leg_repurchase_amt ?? leg.repurchase_amt)}</div>
                       </div>
@@ -1634,20 +1736,93 @@ export default function LifelinesPage() {
           </div>
         )}
 
+        {/* ACTIVE NETWORK BUILDERS (Both Legs Active + Business Running) */}
+        {activeTab === 'builders' && !showLoader && (
+          <div className="ll-card ll-sec" style={{ marginTop: 0 }}>
+            <div className="ll-sechd">
+              <div>
+                <h3>Active Network Builders</h3>
+                <p>Members who are active and have members & business running across both legs.</p>
+              </div>
+              <span className="ll-chip g">{formatNumber(activeBuildersList.length)} Builders</span>
+            </div>
+
+            <input
+              type="search"
+              className="ll-in"
+              value={builderSearch}
+              onChange={(e) => setBuilderSearch(e.target.value)}
+              placeholder="Filter active builders by name, ID, or district..."
+              style={{ height: 44, marginBottom: 14 }}
+            />
+
+            {loadingAssistant && matrixData.length === 0 ? (
+              <div className="ll-empty">Loading active builders...</div>
+            ) : activeBuildersList.length > 0 ? (
+              <div className="ll-builders">
+                {activeBuildersList.map((b) => {
+                  const legsArr = Array.isArray(b.legs) ? b.legs : [];
+                  const lA = legsArr[0] || { leg: 'A', pv: 0, members: 0 };
+                  const lB = legsArr[1] || { leg: 'B', pv: 0, members: 0 };
+                  return (
+                    <div key={b.buyer_id} className="ll-bcard">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 15, fontWeight: 800, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {b.name || `Associate #${b.buyer_id}`}
+                          </div>
+                          <div style={{ fontSize: 11.5, color: COLORS.mu, marginTop: 2 }}>
+                            ID {b.buyer_id}{b.district ? ` • ${b.district}` : ''}
+                          </div>
+                        </div>
+                        <span className="ll-chip g">{formatNumber(b.total_pv ?? b.current_month_pv ?? 0)} PV</span>
+                      </div>
+
+                      <div className="ll-blegs">
+                        <div className="ll-bleg">
+                          <div style={{ fontSize: 11, fontWeight: 800, color: '#0369A1' }}>Leg {lA.leg || 'A'}</div>
+                          <div style={{ fontSize: 14, fontWeight: 800, marginTop: 2 }}>{formatNumber(lA.pv || 0)} PV</div>
+                          <div style={{ fontSize: 11, color: COLORS.mu }}>{formatNumber(lA.members || 0)} members</div>
+                        </div>
+                        <div className="ll-bleg">
+                          <div style={{ fontSize: 11, fontWeight: 800, color: '#0369A1' }}>Leg {lB.leg || 'B'}</div>
+                          <div style={{ fontSize: 14, fontWeight: 800, marginTop: 2 }}>{formatNumber(lB.pv || 0)} PV</div>
+                          <div style={{ fontSize: 11, color: COLORS.mu }}>{formatNumber(lB.members || 0)} members</div>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                        <span style={{ fontSize: 11.5, color: COLORS.mu, fontWeight: 700 }}>
+                          Self: {formatNumber(b.current_month_pv ?? b.self_pv ?? 0)} PV
+                        </span>
+                        <button type="button" className="ll-btn" style={{ height: 34, padding: '0 12px', fontSize: 12 }} onClick={() => openMemberDetails(b)}>
+                          <span>Full Profile</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="ll-empty">No active dual-leg builders match this filter yet.</div>
+            )}
+          </div>
+        )}
+
         {/* REPORTS */}
         {activeTab === 'assistant' && !showLoader && (
           <div className="ll-card ll-sec" style={{ marginTop: 0 }}>
             <div className="ll-sechd">
               <div>
                 <h3>Team Performance Reports</h3>
-                <p>PV and purchase of every member for the last 3 months, or pick any past month.</p>
+                <p>PV and purchase of every member across months, with instant search and leg filter.</p>
               </div>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                 <select className="ll-in" aria-label="Year" style={{ width: 96, height: 38, fontSize: 13 }}
                   value={selectedYear} onChange={(e) => setSelectedYear(e.target.value)}>
                   {years.map((y) => <option key={y} value={y}>{y}</option>)}
                 </select>
-                <select className="ll-in" aria-label="Month" style={{ width: 124, height: 38, fontSize: 13 }}
+                <select className="ll-in" aria-label="Month" style={{ width: 126, height: 38, fontSize: 13 }}
                   value={selectedMonth} onChange={(e) => setSelectedMonth(e.target.value)}>
                   {Array.from({ length: 12 }, (_, i) => {
                     const m = String(i + 1).padStart(2, '0');
@@ -1659,8 +1834,8 @@ export default function LifelinesPage() {
 
             <input type="search" className="ll-in" value={reportInput} onChange={(e) => setReportInput(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') setAssistantQuery(reportInput.trim()); }}
-              placeholder="Search by name or ID, or try: inactive members, leg A > 1000 PV"
-              style={{ height: 46, marginBottom: 14 }} />
+              placeholder="Search by name, ID, mobile, or try: inactive members, leg A > 1000 PV"
+              style={{ height: 44, marginBottom: 14 }} />
 
             <div className="ll-chips">
               {[
@@ -1690,9 +1865,9 @@ export default function LifelinesPage() {
                     <th className="sl">Member</th>
                     <th>District</th>
                     {matrixMonths.map((m) => (
-                      <th key={m} className="num" style={{ minWidth: 140 }}>
+                      <th key={m} className="num" style={{ minWidth: 132 }}>
                         <div>{m.includes('(') ? m.split(' (')[0] : m}</div>
-                        {m.includes('(') && <div style={{ fontSize: 11, fontWeight: 500 }}>({m.split(' (')[1].replace(')', '')})</div>}
+                        {m.includes('(') && <div style={{ fontSize: 10.5, fontWeight: 500 }}>({m.split(' (')[1].replace(')', '')})</div>}
                       </th>
                     ))}
                     <th className="sr" style={{ textAlign: 'center' }}>Contact</th>
@@ -1754,16 +1929,16 @@ export default function LifelinesPage() {
       {drawerOpen && selectedMember && (
         <div className="ll-ov" onClick={() => setDrawerOpen(false)}>
           <div className="ll-dr" onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-              <div style={{ fontSize: 17, fontWeight: 800 }}>Member profile</div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <div style={{ fontSize: 17, fontWeight: 800 }}>Member profile & legs</div>
               <button type="button" className="ll-btn ic" aria-label="Close" onClick={() => setDrawerOpen(false)}><X size={18} /></button>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', marginBottom: 16 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', marginBottom: 14 }}>
               <Avatar name={selectedMember.name} id={selectedMember.buyer_id} photoUrl={selectedMember.photo_url}
-                color={Number(selectedMember.status) === 0 ? COLORS.red : Number(selectedMember.self_pv) > 0 ? COLORS.green : COLORS.slate} size={74} fontSize={23} />
-              <div style={{ fontSize: 19, fontWeight: 800, marginTop: 10 }}>{selectedMember.name}</div>
-              <div style={{ fontSize: 13, color: COLORS.mu, marginTop: 3 }}>Buyer ID {selectedMember.buyer_id}</div>
+                color={Number(selectedMember.status) === 0 ? COLORS.red : Number(selectedMember.self_pv) > 0 ? COLORS.green : COLORS.slate} size={68} fontSize={21} />
+              <div style={{ fontSize: 18, fontWeight: 800, marginTop: 8 }}>{selectedMember.name}</div>
+              <div style={{ fontSize: 12.5, color: COLORS.mu, marginTop: 2 }}>Buyer ID {selectedMember.buyer_id}</div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'center', marginTop: 8 }}>
                 {selectedMember.leg_type && <span className="ll-chip t">{selectedMember.leg_type}</span>}
                 <span className={`ll-chip ${Number(selectedMember.status) === 0 ? 'r' : 'g'}`}>
@@ -1772,7 +1947,7 @@ export default function LifelinesPage() {
               </div>
             </div>
 
-            <div className="ll-grid2" style={{ marginBottom: 14 }}>
+            <div className="ll-grid2" style={{ marginBottom: 12 }}>
               {memberInfoCards.map((it) => (
                 <div key={it.k} className={`ll-kv${it.full ? ' full' : ''}`}>
                   <div className="k">{it.k}</div>
@@ -1781,11 +1956,46 @@ export default function LifelinesPage() {
               ))}
             </div>
 
-            {/* THIS MONTH NEW JOININGS ACROSS ALL LEGS (A, B, C, ...) */}
-            <div className="ll-jbox" style={{ marginBottom: 16 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                <div style={{ fontSize: 13.5, fontWeight: 800 }}>This Month New Joinings</div>
-                <span className="ll-chip gold">{formatNumber(memberJoinings.total || 0)} Total</span>
+            {/* MEMBER'S OWN LEGS BREAKDOWN (Leg A, Leg B, etc.) */}
+            {memberLegsBreakdown.length > 0 && (
+              <div className="ll-jbox" style={{ marginBottom: 12 }}>
+                <div style={{ fontSize: 13, fontWeight: 800, marginBottom: 8 }}>Legs Performance</div>
+                <div className="ll-blegs">
+                  {memberLegsBreakdown.map((lg, idx) => (
+                    <div key={lg.head_id || lg.leg || idx} className="ll-bleg">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <span style={{ fontSize: 11.5, fontWeight: 800, color: '#0369A1' }}>{lg.leg_type || `Leg ${lg.leg || String.fromCharCode(65 + idx)}`}</span>
+                        <span style={{ fontSize: 11, color: COLORS.mu }}>{formatNumber(lg.members || 0)} members</span>
+                      </div>
+                      <div style={{ fontSize: 14, fontWeight: 800, marginTop: 3 }}>{formatNumber(lg.pv || 0)} PV</div>
+                      <div style={{ fontSize: 11, color: COLORS.mu, marginTop: 1 }}>
+                        {lg.head_name ? `${lg.head_name} • ` : ''}₹ {formatNumber(lg.repurchase_amt || 0)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* NEW JOININGS + MONTH HISTORY ACROSS LEGS */}
+            <div className="ll-jbox" style={{ marginBottom: 14 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <div style={{ fontSize: 13.5, fontWeight: 800 }}>New Joinings & History</div>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <select
+                    aria-label="Joining month filter"
+                    className="ll-in"
+                    style={{ height: 30, padding: '0 8px', fontSize: 11.5, width: 'auto' }}
+                    value={historyMonthFilter}
+                    onChange={(e) => setHistoryMonthFilter(e.target.value)}
+                  >
+                    <option value="all">All Months</option>
+                    {memberHistoryMonths.map((mh) => (
+                      <option key={mh.key} value={mh.key}>{mh.label}</option>
+                    ))}
+                  </select>
+                  <span className="ll-chip gold">{formatNumber(displayedJoinings.length)} Shown</span>
+                </div>
               </div>
 
               <div style={{ display: 'flex', gap: 6, marginTop: 10, flexWrap: 'wrap' }}>
@@ -1794,7 +2004,7 @@ export default function LifelinesPage() {
                     key={tab.id}
                     type="button"
                     className={`ll-fchip${joiningLegTab === tab.id ? ' on' : ''}`}
-                    style={{ padding: '5px 11px', fontSize: 11.5 }}
+                    style={{ padding: '5px 10px', fontSize: 11.5 }}
                     onClick={() => setJoiningLegTab(tab.id)}
                   >
                     {tab.label}
@@ -1836,7 +2046,7 @@ export default function LifelinesPage() {
                 </div>
               ) : (
                 <div style={{ fontSize: 12, color: COLORS.mu, marginTop: 10 }}>
-                  No new joinings recorded in {joiningLegTab === 'all' ? 'any leg' : `Leg ${joiningLegTab}`} this month.
+                  No new joinings recorded for the selected leg/month filter.
                 </div>
               )}
             </div>
@@ -1869,4 +2079,16 @@ export default function LifelinesPage() {
       {activeBuyerId && <SyncPill buyerId={activeBuyerId} onComplete={handleSyncComplete} />}
     </div>
   );
+}
+
+function parseDateLooseClient(val) {
+  if (!val) return null;
+  if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val;
+  const s = String(val).trim();
+  const m1 = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m1) return new Date(Number(m1[1]), Number(m1[2]) - 1, Number(m1[3]));
+  const m2 = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+  if (m2) return new Date(Number(m2[3]), Number(m2[2]) - 1, Number(m2[1]));
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? null : d;
 }

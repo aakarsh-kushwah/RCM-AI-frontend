@@ -17,6 +17,7 @@ function resolveSocketUrl() {
 }
 
 const socketUrl = resolveSocketUrl();
+const activeRooms = new Set();
 
 const socket = io(socketUrl, {
     transports: ['websocket', 'polling'],
@@ -30,6 +31,13 @@ const socket = io(socketUrl, {
     timeout: 20000,
 });
 
+// Re-join active rooms automatically after reconnect or node failover
+socket.on('connect', () => {
+    activeRooms.forEach((roomId) => {
+        socket.emit('join', roomId);
+    });
+});
+
 export const socketService = {
     on: (event, callback) => {
         socket.on(event, callback);
@@ -39,10 +47,21 @@ export const socketService = {
         socket.off(event, callback);
     },
     joinRoom: (roomId) => {
-        if (roomId) socket.emit('join', String(roomId));
+        if (!roomId) return;
+        const normalized = String(roomId).trim();
+        if (!normalized) return;
+        activeRooms.add(normalized);
+        if (socket.connected) {
+            socket.emit('join', normalized);
+        }
     },
     leaveRoom: (roomId) => {
-        if (roomId) socket.emit('leave', String(roomId));
+        if (!roomId) return;
+        const normalized = String(roomId).trim();
+        activeRooms.delete(normalized);
+        if (socket.connected) {
+            socket.emit('leave', normalized);
+        }
     },
     getSocket: () => socket,
     onSyncProgress: (callback) => {
@@ -58,6 +77,7 @@ export const socketService = {
         return () => socket.off('weakerLegReady', callback);
     },
     disconnect: () => {
+        activeRooms.clear();
         socket.disconnect();
     },
     socket,
