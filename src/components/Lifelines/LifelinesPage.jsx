@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo, memo } from '
 import {
   ShieldCheck, Activity, TreePine, Sparkles, RefreshCw, LogOut, Search, Phone,
   MessageCircle, X, ArrowUpRight, ArrowLeft, ChevronsUp, ChevronUp, Info,
-  Users, TrendingUp, UserCheck, Wallet, Lock, Eye, EyeOff, Crown, Award
+  Users, TrendingUp, UserCheck, Wallet, Lock, Eye, EyeOff, Crown, Award, Clock, MailCheck
 } from 'lucide-react';
 import socketService from '../../services/socketService';
 import * as lifelinesApi from '../../services/lifelinesApiClient';
@@ -14,7 +14,6 @@ const {
   getTreeChildren,
   getMemberFullProfile,
   getAssistantQuery,
-  getSyncStatus,
   searchLifelines
 } = lifelinesApi;
 
@@ -31,8 +30,9 @@ async function callLiveCheck(buyerId) {
     store.get('rcm_lifelines_token') ||
     store.get('token') ||
     '';
-  const base = process.env.REACT_APP_API_URL || 'http://localhost:5000/api';
-  const apiRoot = base.endsWith('/api') ? base : `${base.replace(/\/+$/, '')}/api`;
+  const base = process.env.REACT_APP_API_URL || '';
+  const cleanBase = base.replace(/\/+$/, '');
+  const apiRoot = cleanBase ? (cleanBase.endsWith('/api') ? cleanBase : `${cleanBase}/api`) : '/api';
   const res = await fetch(`${apiRoot}/lifelines/live-check/${encodeURIComponent(buyerId)}`, {
     method: 'GET',
     headers: {
@@ -56,7 +56,7 @@ const CAP = 4;
 const MAX_DEPTH = 6;
 const MATRIX_PAGE = 50;
 const MAX_PARALLEL = 4;
-const MIN_LOADER_MS = 1800;
+const MIN_LOADER_MS = 1200;
 const PULL_TRIGGER = 64;
 
 // ---------------------------------------------------------------------------
@@ -227,6 +227,10 @@ body{overscroll-behavior-y:contain}
 .ll-toast{background:#FEF2F2;border:1px solid #FECACA;color:#B91C1C;border-radius:12px;padding:10px 14px;margin-bottom:14px;font-size:13px;display:flex;justify-content:space-between;gap:10px}
 .ll-toast.ok{background:#ECFDF5;border-color:#A7F3D0;color:#065F46}
 .ll-livebar{background:#ECFDF5;border:1px solid #A7F3D0;color:#065F46;border-radius:12px;padding:9px 14px;margin-bottom:14px;font-size:12.5px;font-weight:700;display:flex;align-items:center;gap:8px}
+/* 24-hour setup modal */
+.ll-modal-ov{position:fixed;inset:0;background:rgba(15,23,42,.62);z-index:130;display:flex;align-items:center;justify-content:center;padding:16px}
+.ll-modal-card{width:min(450px,100%);background:#fff;border:1px solid var(--bd);border-radius:24px;padding:24px;box-shadow:0 28px 60px rgba(15,23,42,.35)}
+.ll-modal-badge{width:48px;height:48px;border-radius:15px;background:#FEF3C7;color:#92400E;display:grid;place-items:center;margin-bottom:14px}
 /* pull to refresh */
 .ll-ptr{position:fixed;left:50%;top:0;z-index:120;width:42px;height:42px;border-radius:50%;background:#fff;border:1px solid var(--gold);display:grid;place-items:center;color:#8A6A1F;box-shadow:0 10px 24px -8px rgba(18,22,58,.4);pointer-events:none}
 .spin{animation:llSpin .8s linear infinite}
@@ -242,7 +246,7 @@ body{overscroll-behavior-y:contain}
 .ll-lds{margin-top:10px;font-size:12.5px;color:var(--mu)}
 .ll-skel{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;width:100%;max-width:1000px;margin-top:30px}
 .ll-sk{height:120px;border-radius:18px;background:linear-gradient(100deg,#EFEBE0 30%,#FAF8F3 50%,#EFEBE0 70%);background-size:200% 100%;animation:llShim 1.4s linear infinite}
-/* tree (Anti-overlap sizing for large PV/amounts) */
+/* tree */
 .ll-tree{--slot:96px;--upw:160px;position:fixed;inset:0;z-index:50;background:#fff;display:flex;flex-direction:column;color:var(--tx)}
 .ll-tbar{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--bd);position:relative;flex-wrap:wrap}
 .ll-tbar h2{margin:0;font-family:var(--fd);font-size:15px;font-weight:600;flex:0 1 auto;min-width:70px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -447,6 +451,37 @@ function SyncPill({ buyerId, onComplete }) {
             {done ? 'Latest PV, purchases, and new joinings synced.' : 'Syncing live billing & new joinings from RCM...'}
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 24-Hour Setup Popup (When first-time user tree is queued in PENDING_BUILD)
+// ---------------------------------------------------------------------------
+function SetupPendingModal({ info, onClose }) {
+  if (!info) return null;
+  return (
+    <div className="ll-modal-ov" role="dialog" aria-modal="true" onClick={onClose}>
+      <div className="ll-modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="ll-modal-badge"><Clock size={24} /></div>
+        <h3 style={{ margin: 0, fontFamily: 'var(--fd)', fontSize: 20 }}>Lifeline Setup In Progress (Within 24 Hours)</h3>
+        <p style={{ margin: '8px 0 14px', fontSize: 13.5, color: COLORS.mu, lineHeight: 1.55 }}>
+          {info.message || 'Your Lifeline setup is in progress and will be ready within 24 hours. We will notify you via email once completed.'}
+        </p>
+
+        <div className="ll-kv" style={{ marginBottom: 14 }}>
+          <div className="k">Buyer ID & Status</div>
+          <div className="v">ID {info.buyerId} • {info.status || 'PENDING_BUILD'}</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 12, color: '#0369A1', fontWeight: 700 }}>
+            <MailCheck size={15} />
+            <span>Notification will be sent once your tree is ready.</span>
+          </div>
+        </div>
+
+        <button type="button" className="ll-btn p" style={{ width: '100%' }} onClick={onClose}>
+          <span>Got it</span>
+        </button>
       </div>
     </div>
   );
@@ -889,6 +924,7 @@ export default function LifelinesPage() {
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
   const [noticeType, setNoticeType] = useState('error');
+  const [setupPendingInfo, setSetupPendingInfo] = useState(null);
 
   const [overview, setOverview] = useState(null);
   const [activeTab, setActiveTab] = useState('overview');
@@ -1166,31 +1202,6 @@ export default function LifelinesPage() {
     };
   }, [activeBuyerId, clearTreeCache]);
 
-  useEffect(() => {
-    if (!syncing || !activeBuyerId) return undefined;
-    const sid = sessionRef.current;
-    let ticks = 0;
-    const timer = setInterval(async () => {
-      if (document.hidden) return;
-      ticks += 1;
-      if (ticks > 60) {
-        setSyncing(false);
-        setLiveBanner('');
-        return;
-      }
-      try {
-        const json = await getSyncStatus(activeBuyerId);
-        if (sid !== sessionRef.current) return;
-        await loadOverview(activeBuyerId, sid);
-        const crawl = json?.data?.crawl;
-        if (!crawl || (!crawl.running && crawl.finishedAt)) {
-          syncCompleteRef.current?.();
-        }
-      } catch (e) { /* ignore transient errors */ }
-    }, 3500);
-    return () => clearInterval(timer);
-  }, [syncing, activeBuyerId, loadOverview]);
-
   // Ultra-fast flexible search (ID, name tokens, compact name, mobile, district)
   useEffect(() => {
     const q = search.trim();
@@ -1315,6 +1326,23 @@ export default function LifelinesPage() {
       const json = await syncLifelines(id, password);
       const token = json?.lifelinesToken || json?.token;
       if (!json?.success || !token) throw new Error(json?.message || 'RCM connection failed.');
+
+      if (json?.pendingBuild || json?.status === 'PENDING_BUILD') {
+        store.set(ACTIVE_ID_KEY, id);
+        store.set('rcm_buyer_id', id);
+        setActiveBuyerId(id);
+        activeIdRef.current = id;
+        setPassword('');
+        setModalSubtitle('');
+        setShowSyncModal(false);
+        setBooting(false);
+        setSetupPendingInfo({
+          buyerId: id,
+          status: 'PENDING_BUILD',
+          message: json?.message || 'Your Lifeline setup is in progress and will be ready within 24 hours. We will notify you via email once completed.'
+        });
+        return;
+      }
 
       if (id !== activeIdRef.current) resetSessionState();
       store.set(ACTIVE_ID_KEY, id);
@@ -1736,7 +1764,7 @@ export default function LifelinesPage() {
           </div>
         )}
 
-        {/* ACTIVE NETWORK BUILDERS (Both Legs Active + Business Running) */}
+        {/* ACTIVE NETWORK BUILDERS */}
         {activeTab === 'builders' && !showLoader && (
           <div className="ll-card ll-sec" style={{ marginTop: 0 }}>
             <div className="ll-sechd">
@@ -1815,7 +1843,7 @@ export default function LifelinesPage() {
             <div className="ll-sechd">
               <div>
                 <h3>Team Performance Reports</h3>
-                <p>PV and purchase of every member across months, with instant search and leg filter.</p>
+                <p>Current month live PV & past closed months history across members, with instant search and leg filter.</p>
               </div>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                 <select className="ll-in" aria-label="Year" style={{ width: 96, height: 38, fontSize: 13 }}
@@ -1956,7 +1984,6 @@ export default function LifelinesPage() {
               ))}
             </div>
 
-            {/* MEMBER'S OWN LEGS BREAKDOWN (Leg A, Leg B, etc.) */}
             {memberLegsBreakdown.length > 0 && (
               <div className="ll-jbox" style={{ marginBottom: 12 }}>
                 <div style={{ fontSize: 13, fontWeight: 800, marginBottom: 8 }}>Legs Performance</div>
@@ -1977,7 +2004,6 @@ export default function LifelinesPage() {
               </div>
             )}
 
-            {/* NEW JOININGS + MONTH HISTORY ACROSS LEGS */}
             <div className="ll-jbox" style={{ marginBottom: 14 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <div style={{ fontSize: 13.5, fontWeight: 800 }}>New Joinings & History</div>
@@ -2063,6 +2089,9 @@ export default function LifelinesPage() {
           </div>
         </div>
       )}
+
+      {/* 24-HOUR SETUP POPUP */}
+      <SetupPendingModal info={setupPendingInfo} onClose={() => setSetupPendingInfo(null)} />
 
       {/* CONNECT / LOGIN */}
       {showSyncModal && (

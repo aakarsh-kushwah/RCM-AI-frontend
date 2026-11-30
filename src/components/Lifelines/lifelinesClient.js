@@ -10,6 +10,7 @@ const API_BASE = rawBase.endsWith('/api') ? rawBase : `${rawBase.replace(/\/+$/,
 const DEFAULT_TIMEOUT_MS = 30000;
 const SYNC_TIMEOUT_MS = 60000;
 const LIVE_CHECK_TIMEOUT_MS = 9000;
+const ADMIN_TIMEOUT_MS = 60000;
 const MAX_RETRIES = 2;
 const RETRY_BASE_MS = 400;
 const RETRY_MAX_MS = 4000;
@@ -30,7 +31,11 @@ const PATHS = {
   territory: '/territory',
   followup: '/followup',
   turnoverHistory: '/turnover-history',
-  photo: '/photo'
+  photo: '/photo',
+  buildRequest: '/build-request',
+  buildStatus: '/build-status',
+  adminBuildRequests: '/admin/build-requests',
+  adminClosingSnapshot: '/admin/closing-snapshot'
 };
 
 export const UNAUTHORIZED_EVENT = 'lifelines:unauthorized';
@@ -162,13 +167,13 @@ function get(path, { params, signal, noRetry, timeout } = {}) {
 const enc = encodeURIComponent;
 
 // ---------------------------------------------------------------------------
-// Auth
+// Auth & 24h Build Request
 // ---------------------------------------------------------------------------
 /** Logs in to RCM through the backend. Stores the lifelines token on success. */
 export async function syncLifelines(buyerId, password, opts = {}) {
   const res = await api.post(
     PATHS.sync,
-    { buyerId, password },
+    { buyerId, password, ...(opts.email ? { email: opts.email } : {}) },
     { timeout: SYNC_TIMEOUT_MS, __noRetry: true, __skipAuthRedirect: true, signal: opts.signal }
   );
   const json = res.data;
@@ -185,6 +190,18 @@ export async function logoutLifelines() {
   }
   return { success: true };
 }
+
+export async function requestLifelineBuild(payload, opts = {}) {
+  const res = await api.post(PATHS.buildRequest, payload, {
+    __noRetry: true,
+    __skipAuthRedirect: true,
+    signal: opts.signal
+  });
+  return res.data;
+}
+
+export const getBuildRequestStatus = (buyerId, opts) =>
+  get(`${PATHS.buildStatus}/${enc(buyerId)}`, { ...opts, noRetry: true });
 
 // ---------------------------------------------------------------------------
 // Reads
@@ -232,9 +249,32 @@ export const getTurnoverHistory = (buyerId, opts) =>
   get(PATHS.turnoverHistory, { ...opts, params: { buyerId } });
 
 // ---------------------------------------------------------------------------
-// Writes
+// Writes & Admin Actions
 // ---------------------------------------------------------------------------
 export const updateCustomPhoto = (buyerId, photoUrl) =>
   api.post(PATHS.photo, { buyerId, custom_photo_url: photoUrl }, { __noRetry: true }).then((r) => r.data);
+
+export const getAdminBuildRequests = (status = '', opts) =>
+  get(PATHS.adminBuildRequests, {
+    ...opts,
+    params: status ? { status } : {},
+    noRetry: true
+  });
+
+export const markBuildReadyAndNotify = (idOrBuyerId, payload = {}, opts = {}) => {
+  const path = idOrBuyerId
+    ? `${PATHS.adminBuildRequests}/${enc(idOrBuyerId)}/ready`
+    : `${PATHS.adminBuildRequests}/ready`;
+  return api.post(path, payload, { __noRetry: true, signal: opts.signal }).then((r) => r.data);
+};
+
+export const triggerClosingSnapshotAdmin = (monthKey = '', opts = {}) =>
+  api
+    .post(
+      PATHS.adminClosingSnapshot,
+      monthKey ? { monthKey } : {},
+      { timeout: ADMIN_TIMEOUT_MS, __noRetry: true, signal: opts.signal }
+    )
+    .then((r) => r.data);
 
 export default api;

@@ -1,9 +1,9 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import axios from 'axios';
 import { googleLogout } from '@react-oauth/google';
 
-// API URL को Environment Variable से लें
-const API_URL = process.env.REACT_APP_API_URL;
+// API URL को Environment Variable से लें (fallback to same-origin if unset)
+const API_URL = (process.env.REACT_APP_API_URL || '').replace(/\/+$/, '');
 const REFRESH_PATH = '/api/auth/refresh';
 const REFRESH_EARLY_MS = 60 * 1000; // refresh when < 60s of life is left
 
@@ -28,7 +28,9 @@ const storeToken = (token) => {
 
 // Single place that ends a session (only called when the server really rejected the refresh token).
 const endSession = () => {
-    ['auth_token', 'accessToken', 'refreshToken', 'user'].forEach((k) => localStorage.removeItem(k));
+    ['auth_token', 'accessToken', 'refreshToken', 'user', 'lifelines_token', 'lifelines_buyer_id'].forEach((k) =>
+        localStorage.removeItem(k)
+    );
     window.dispatchEvent(new Event('auth:logout'));
     if (window.location.pathname !== '/login') {
         window.location.href = '/login';
@@ -141,7 +143,7 @@ axios.interceptors.response.use(
             original._retry ||
             !isApiRequest(original.url || '') ||
             isAuthUrl(original.url || '') ||
-            !hasSession() // logged-out visitor hitting a public endpoint: nothing to refresh, don't redirect
+            !hasSession()
         ) {
             return Promise.reject(error);
         }
@@ -193,11 +195,13 @@ export const AuthProvider = ({ children }) => {
         }
     });
     const [loading, setLoading] = useState(true);
+    const profileFetchedRef = useRef(false);
 
     // Keep React state in sync with the module-level interceptors above.
     useEffect(() => {
         const onToken = (e) => setAccessToken(e.detail || null);
         const onLogout = () => {
+            profileFetchedRef.current = false;
             setAccessToken(null);
             setUser(null);
         };
@@ -214,58 +218,64 @@ export const AuthProvider = ({ children }) => {
         refreshIfNeeded();
     }, []);
 
-    const fetchUserProfileData = async () => {
+    const fetchUserProfileData = useCallback(async (force = false) => {
+        if (profileFetchedRef.current && !force) return;
+        profileFetchedRef.current = true;
         try {
             const response = await axios.get(`${API_URL}/api/user/cart/user-data`);
-            const { user_image, pin_data } = response.data.data;
-            setUser(prevUser => {
-                const updatedUser = { ...prevUser, user_image, pin_data };
+            const payload = response?.data?.data || {};
+            const { user_image, pin_data } = payload;
+            if (!user_image && !pin_data) return;
+            setUser((prevUser) => {
+                if (!prevUser) return prevUser;
+                const updatedUser = {
+                    ...prevUser,
+                    ...(user_image ? { user_image } : {}),
+                    ...(pin_data ? { pin_data } : {}),
+                };
                 localStorage.setItem('user', JSON.stringify(updatedUser));
                 return updatedUser;
             });
         } catch (error) {
-            console.error("Failed to fetch user profile data:", error);
-            // Optionally handle error, e.g., set default values or show a message
+            console.error('Failed to fetch user profile data:', error);
         }
-    };
+    }, []);
 
     useEffect(() => {
-        if (accessToken && user && !user.user_image) {
-            fetchUserProfileData();
+        if (accessToken && user && !user.user_image && !profileFetchedRef.current) {
+            fetchUserProfileData(false);
         }
-    }, [accessToken, user]);
+    }, [accessToken, user, fetchUserProfileData]);
 
-    const login = (userData, newAccessToken, newRefreshToken) => {
+    const login = (userData, newAccessToken) => {
+        profileFetchedRef.current = false;
         const userWithApproval = { ...userData, isApproved: userData.isApproved || false };
         localStorage.setItem('auth_token', newAccessToken);
         localStorage.setItem('accessToken', newAccessToken);
-        // refreshToken is now stored in HttpOnly cookie by backend, removed from localStorage entirely
         localStorage.setItem('user', JSON.stringify(userWithApproval));
         setAccessToken(newAccessToken);
         setUser(userWithApproval);
-        fetchUserProfileData(); // Fetch profile data immediately after login
+        fetchUserProfileData(true);
     };
 
     const logout = async () => {
+        profileFetchedRef.current = false;
         try {
             await axios.post(`${API_URL}/api/auth/logout`, {}, { withCredentials: true });
         } catch (e) {
-            console.error("Logout error:", e);
+            console.error('Logout error:', e);
         }
 
-        // Clear local storage and state
-        localStorage.removeItem('auth_token');
-        localStorage.removeItem('accessToken');
-        localStorage.removeItem('refreshToken');
-        localStorage.removeItem('user');
+        ['auth_token', 'accessToken', 'refreshToken', 'user', 'lifelines_token', 'lifelines_buyer_id'].forEach((k) =>
+            localStorage.removeItem(k)
+        );
         setAccessToken(null);
         setUser(null);
 
-        // Call googleLogout from @react-oauth/google to clear Google session cache
         try {
             googleLogout();
         } catch (e) {
-            console.error("Google logout error:", e);
+            console.error('Google logout error:', e);
         }
     };
 
@@ -276,12 +286,12 @@ export const AuthProvider = ({ children }) => {
     const value = {
         token: accessToken,
         accessToken,
-        refreshToken: null, // Opaque refresh token kept secure in httpOnly cookie
+        refreshToken: null,
         user,
         loading,
         login,
         logout,
-        API_URL: API_URL
+        API_URL,
     };
 
     return (
