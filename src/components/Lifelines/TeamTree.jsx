@@ -13,53 +13,130 @@ import './TeamTree.luxe.css';
  *
  * Props:
  *  buyerId       : logged-in leader id (string)
- *  rootInfo      : { name, photo_url, max_pin, curr_pin, self_pv, total_group_pv, children_count }
+ *  rootInfo      : { name, photo_url, max_pin, curr_pin, self_pv, children_count }
  *  startNode     : optional leg head node to open directly
+ *  scopedRoot    : optional member node to render ONLY that member's isolated tree
+ *  onResetScope  : optional callback to return from isolated member tree to full tree
+ *  monthKey      : optional controlled YYYYMM month key
+ *  onMonthChange : optional callback(nextMonthKey)
  *  crawlRunning  : bool, true while the backend is still syncing the team
  *  refreshToken  : number; change it to clear caches and reload
  *  onClose       : go back to the Lifelines page
  *  onUnauthorized: optional, called ONCE per session on 401
- *
- * Scale notes (high traffic):
- *  - All network calls go through one limiter (max 4 parallel per browser, 2 lanes).
- *  - Jobs of a dead session / stopped scan are dropped before they hit the network.
- *  - Child lists live in bounded LRU caches, so memory can never grow without limit.
- *  - One automatic retry with jitter for network / 5xx / 429 errors only.
  */
 
 const COLORS = { green: '#12A35E', red: '#E03655', slate: '#9AA3BD', mu: '#6B7296' };
 const SOFT = { g: 'rgba(18,163,94,.16)', n: 'rgba(154,163,189,.22)', r: 'rgba(224,54,85,.16)' };
+const BOX_BG = { g: '#F0FDF4', n: '#F1F5F9', r: '#FEF2F2' };
 
-const TREE_PAGE = 40;       // direct children shown per "page" under the focused member
-const LEG_PAGE = 48;        // leg cards per page in Legs view
-const CAP = 4;              // children shown per node on deeper levels (rest = "+N")
-const MAX_DEPTH = 6;        // levels auto-opened under the focused member
-const MAX_PARALLEL = 4;     // simultaneous tree requests from one browser
-const CRAWL_WORKERS = 6;    // background scan workers (share the request slots, low priority)
-const MAX_CRAWL = 20000;    // safety cap for one background scan
-const CACHE_MAX = 2500;     // child lists kept for the tree view
-const SCAN_CACHE_MAX = 6000; // child lists kept for the background scan
-const PUBLISH_MS = 350;     // how often scan progress repaints the list
-const ROW_H = 76;           // fixed row height of the virtual member list
+const TREE_PAGE = 40;
+const LEG_PAGE = 48;
+const CAP = 4;
+const MAX_DEPTH = 6;
+const MAX_PARALLEL = 4;
+const CRAWL_WORKERS = 6;
+const MAX_CRAWL = 20000;
+const CACHE_MAX = 2500;
+const SCAN_CACHE_MAX = 6000;
+const PUBLISH_MS = 350;
+const ROW_H = 76;
 const EMPTY = [];
 const SKIPPED = Symbol('skipped');
 const PHOTO_ORIGIN = 'https://www.rcmworld.com';
 const HINT_KEY = 'tdt_hint_hidden';
 
 // ---------------------------------------------------------------------------
-// Helpers
+// Helpers & Month-Aware API Adapters
 // ---------------------------------------------------------------------------
 const numberFmt = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
 const formatNumber = (v) => numberFmt.format(Number(v || 0));
 const nid = (n) => String(n?.buyer_id ?? n?.buyerId ?? n?.distno ?? n?.id ?? '');
 const photoOf = (n) => n?.photo_url ?? n?.photoUrl ?? null;
 const getPv = (n) => Number(n?.self_pv ?? n?.selfPv ?? n?.current_pv ?? 0) || 0;
+const getDirectCount = (n) => Number(n?.children_count ?? n?.direct_referrals ?? 0) || 0;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const store = {
   get: (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } },
   set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } }
 };
+
+function getCurrentMonthKey() {
+  const d = new Date();
+  return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function formatMonthKeyLabel(mKey) {
+  const clean = String(mKey || '').replace(/\D/g, '');
+  if (!/^\d{6}$/.test(clean)) return '';
+  return new Date(Number(clean.slice(0, 4)), Number(clean.slice(4, 6)) - 1, 1)
+    .toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+}
+
+function getApiRoot() {
+  const base = process.env.REACT_APP_API_URL || '';
+  const cleanBase = base.replace(/\/+$/, '');
+  return cleanBase ? (cleanBase.endsWith('/api') ? cleanBase : `${cleanBase}/api`) : '/api';
+}
+
+function getAuthToken() {
+  return (
+    store.get('lifelines_token') ||
+    store.get('rcm_lifelines_token') ||
+    store.get('token') ||
+    ''
+  );
+}
+
+async function fetchLifelinesJson(path) {
+  const token = getAuthToken();
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) {
+    headers['x-lifelines-token'] = token;
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const res = await fetch(`${getApiRoot()}${path}`, {
+    method: 'GET',
+    headers,
+    credentials: 'include',
+    cache: 'no-store'
+  });
+  let body = null;
+  try { body = await res.json(); } catch (e) { body = null; }
+  if (!res.ok) {
+    const err = new Error(body?.message || `Request failed (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+  return body;
+}
+
+async function fetchTreeChildrenByMonth(rootId, parentId, monthKey, isPastMonth) {
+  if (!isPastMonth) {
+    return getTreeChildren(rootId, parentId);
+  }
+  return fetchLifelinesJson(
+    `/lifelines/tree-children?buyerId=${encodeURIComponent(rootId)}&parentId=${encodeURIComponent(parentId)}&monthKey=${encodeURIComponent(monthKey)}`
+  );
+}
+
+async function fetchMemberProfileByMonth(rootId, memberId, monthKey, isPastMonth) {
+  if (!isPastMonth) {
+    return getMemberFullProfile(rootId, memberId);
+  }
+  return fetchLifelinesJson(
+    `/lifelines/member/${encodeURIComponent(memberId)}?rootBuyerId=${encodeURIComponent(rootId)}&monthKey=${encodeURIComponent(monthKey)}`
+  );
+}
+
+async function searchLifelinesByMonth(rootId, q, monthKey, isPastMonth) {
+  if (!isPastMonth) {
+    return searchLifelines(rootId, q);
+  }
+  return fetchLifelinesJson(
+    `/lifelines/search?rootBuyerId=${encodeURIComponent(rootId)}&q=${encodeURIComponent(q)}&monthKey=${encodeURIComponent(monthKey)}`
+  );
+}
 
 const cleanUrl = (u) => {
   if (!u) return null;
@@ -117,13 +194,16 @@ const legNamesFor = (list) => {
   return list.map((_, i) => legLabel(i));
 };
 
-// red = terminated, green = has PV, grey = 0 PV
+// Strict Tree Status: Red = Terminated, Green = Self PV > 0 (Bought), Grey = Self PV 0
 const getStatus = (n) => {
-  if (Number(n.status ?? 1) === 0) return { key: 'r', cls: 'r', color: COLORS.red, soft: SOFT.r, tag: 'Terminated' };
+  if (Number(n?.status ?? 1) === 0) {
+    return { key: 'r', cls: 'r', color: COLORS.red, soft: SOFT.r, bg: BOX_BG.r, tag: 'Terminated' };
+  }
   const pv = getPv(n);
-  return pv > 0
-    ? { key: 'g', cls: 'g', color: COLORS.green, soft: SOFT.g, tag: `${formatNumber(pv)} PV` }
-    : { key: 'n', cls: '', color: COLORS.slate, soft: SOFT.n, tag: '0 PV' };
+  if (pv > 0) {
+    return { key: 'g', cls: 'g', color: COLORS.green, soft: SOFT.g, bg: BOX_BG.g, tag: `Self ${formatNumber(pv)} PV` };
+  }
+  return { key: 'n', cls: '', color: COLORS.slate, soft: SOFT.n, bg: BOX_BG.n, tag: 'Self 0 PV' };
 };
 
 const parsePvQuery = (raw) => {
@@ -153,7 +233,6 @@ const useDebounced = (value, ms) => {
   return v;
 };
 
-// Bounded cache: oldest-used entries are dropped, so memory stays flat for any team size.
 class LruMap {
   constructor(max) { this.max = max; this.m = new Map(); }
   get(k) {
@@ -172,7 +251,6 @@ class LruMap {
   }
 }
 
-// Two-lane limiter. Jobs whose owner is gone (`live()` false) are dropped without a network call.
 const makeLimiter = (max) => {
   let active = 0;
   const hi = [];
@@ -319,28 +397,27 @@ const Avatar = memo(function Avatar({ name, id, photoUrl, color, size = 56, font
 const Legend = memo(function Legend() {
   return (
     <div className="tdt-legend" aria-label="Colour guide">
-      <span><i style={{ background: COLORS.green }} />Bought</span>
-      <span><i style={{ background: COLORS.slate }} />No purchase</span>
+      <span><i style={{ background: COLORS.green }} />Purchased</span>
+      <span><i style={{ background: COLORS.slate }} />0 PV</span>
       <span><i style={{ background: COLORS.red }} />Terminated</span>
     </div>
   );
 });
 
-// Direct members of the opened person: how many bought / did not buy / terminated
 const Mix = memo(function Mix({ kids }) {
   const c = { g: 0, n: 0, r: 0 };
   for (let i = 0; i < kids.length; i += 1) c[getStatus(kids[i]).key] += 1;
   return (
     <div className="tdt-mix" aria-label="Direct members by status">
-      <span className="g" title="Bought"><i />{formatNumber(c.g)}</span>
-      <span className="n" title="No purchase"><i />{formatNumber(c.n)}</span>
+      <span className="g" title="Purchased"><i />{formatNumber(c.g)}</span>
+      <span className="n" title="0 PV"><i />{formatNumber(c.n)}</span>
       <span className="r" title="Terminated"><i />{formatNumber(c.r)}</span>
     </div>
   );
 });
 
 // ---------------------------------------------------------------------------
-// Tree pieces
+// Tree pieces — Strict Self PV + Direct Referrals Only, No Group PV
 // ---------------------------------------------------------------------------
 const Branch = ({ index, count }) => (
   <>
@@ -388,20 +465,26 @@ const Subtree = memo(function Subtree({ node, chain, index, count, level, plan, 
   const kids = showKids ? getKids(id) : undefined;
   const shown = kids ? kids.slice(0, CAP) : [];
   const extra = kids ? kids.length - shown.length : 0;
-  const kc = Number(node.children_count) || 0;
+  const kc = kids ? kids.length : getDirectCount(node);
   const slots = shown.length + (extra > 0 ? 1 : 0);
 
   return (
     <div className="tdt-col">
       <Branch index={index} count={count} />
-      <div className={`tdt-node${st.cls === 'r' ? ' t' : ''}`} style={{ '--fc': st.color, '--fs': st.soft }} role="button" tabIndex={0}
-        aria-label={`${node.name || id}, ${st.tag}. Open team`}
-        onClick={() => onPick(chain)} onKeyDown={(e) => { if (e.key === 'Enter') onPick(chain); }}>
+      <div
+        className={`tdt-node${st.cls === 'r' ? ' t' : ''}`}
+        style={{ '--fc': st.color, '--fs': st.soft, backgroundColor: st.bg, borderColor: st.color }}
+        role="button"
+        tabIndex={0}
+        aria-label={`${node.name || id}, ${st.tag}, ${kc} direct referrals. Open team`}
+        onClick={() => onPick(chain)}
+        onKeyDown={(e) => { if (e.key === 'Enter') onPick(chain); }}
+      >
         <Avatar name={node.name} id={id} photoUrl={photoOf(node)} color={st.color} size={36} fontSize={11} />
         <div className="nm">{node.name || `#${id}`}</div>
         <div className="id">{id}</div>
         <span className={`tdt-tag ${st.cls}`}>{st.tag}</span>
-        {!showKids && kc > 0 && <span className="tdt-kidhint">↓ {kc}</span>}
+        <span className="tdt-kidhint">Direct: {formatNumber(kc)}</span>
       </div>
       {slots > 0 && (
         <>
@@ -464,11 +547,11 @@ function DepthRail({ trail, idx, onChange }) {
 }
 
 // ---------------------------------------------------------------------------
-// Legs view
+// Legs view — Strict Self PV + Direct Referrals Only, Red/Green/Grey Card Tint
 // ---------------------------------------------------------------------------
 const STATUS_CHIPS = [
-  { key: 'g', label: 'Bought', color: COLORS.green },
-  { key: 'n', label: 'No purchase', color: COLORS.slate },
+  { key: 'g', label: 'Purchased', color: COLORS.green },
+  { key: 'n', label: '0 PV', color: COLORS.slate },
   { key: 'r', label: 'Terminated', color: COLORS.red }
 ];
 
@@ -489,7 +572,7 @@ const LegsGallery = memo(function LegsGallery({ kids, onOpen, onExplore }) {
       c[st.key] += 1;
       if (!stat[st.key]) return;
       if (ql && !(String(k.name || '').toLowerCase().includes(ql) || nid(k).includes(ql))) return;
-      list.push({ k, index, st, pv: getPv(k), kc: Number(k.children_count) || 0 });
+      list.push({ k, index, st, pv: getPv(k), kc: getDirectCount(k) });
     });
     if (sort === 'pv') list.sort((a, b) => b.pv - a.pv || a.index - b.index);
     else if (sort === 'name') list.sort((a, b) => String(a.k.name || '').localeCompare(String(b.k.name || '')));
@@ -513,8 +596,8 @@ const LegsGallery = memo(function LegsGallery({ kids, onOpen, onExplore }) {
         </div>
         <select className="tdt-select" value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sort legs">
           <option value="order">Leg order (A, B, C)</option>
-          <option value="pv">Highest PV</option>
-          <option value="team">Biggest team</option>
+          <option value="pv">Highest Self PV</option>
+          <option value="team">Most direct referrals</option>
           <option value="name">Name A–Z</option>
         </select>
       </div>
@@ -534,9 +617,12 @@ const LegsGallery = memo(function LegsGallery({ kids, onOpen, onExplore }) {
         <div className="tdt-legs-grid">
           {items.slice(0, limit).map(({ k, index, st, kc }) => {
             const id = nid(k);
-            const gv = k.total_group_pv ?? k.groupPv ?? k.group_pv;
             return (
-              <div key={id} className={`tdt-leg${st.cls === 'r' ? ' t' : ''}`} style={{ '--fc': st.color, '--fs': st.soft }}>
+              <div
+                key={id}
+                className={`tdt-leg${st.cls === 'r' ? ' t' : ''}`}
+                style={{ '--fc': st.color, '--fs': st.soft, backgroundColor: st.bg, borderColor: st.color }}
+              >
                 <button type="button" className="tdt-leg-main" onClick={() => onOpen(k)} aria-label={`Open leg ${names[index]}, ${k.name || id}`}>
                   <span className="tdt-leg-badge">{names[index]}</span>
                   <Avatar name={k.name} id={id} photoUrl={photoOf(k)} color={st.color} size={50} fontSize={15} />
@@ -544,8 +630,7 @@ const LegsGallery = memo(function LegsGallery({ kids, onOpen, onExplore }) {
                   <span className="tdt-leg-id">ID {id}</span>
                   <span className={`tdt-tag ${st.cls}`}>{st.tag}</span>
                   <span className="tdt-leg-meta">
-                    {kc > 0 ? `${formatNumber(kc)} direct` : 'No downline'}
-                    {gv !== undefined && gv !== null && Number(gv) > 0 ? ` · GV ${formatNumber(gv)}` : ''}
+                    Direct: {formatNumber(kc)}
                   </span>
                 </button>
                 <button type="button" className="tdt-leg-find" onClick={() => onExplore(index)} aria-label={`Find members in leg ${names[index]}`} title="Find members in this leg">
@@ -571,7 +656,7 @@ const LegsGallery = memo(function LegsGallery({ kids, onOpen, onExplore }) {
 // ---------------------------------------------------------------------------
 const PV_PRESETS = [
   { label: 'Any', op: 'eq', pv: '' },
-  { label: 'Bought', op: 'ge', pv: '1' },
+  { label: 'Purchased', op: 'ge', pv: '1' },
   { label: '≥ 500', op: 'ge', pv: '500' },
   { label: '≥ 1,000', op: 'ge', pv: '1000' },
   { label: '≥ 1,500', op: 'ge', pv: '1500' },
@@ -581,7 +666,7 @@ const PV_PRESETS = [
 
 const csvCell = (v) => {
   let s = String(v ?? '');
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; // stop spreadsheet formula injection
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
   return `"${s.replace(/"/g, '""')}"`;
 };
 
@@ -600,7 +685,7 @@ const MemberRow = memo(function MemberRow({ entry, top, parentName, legText, onP
           {parentName ? ` · via ${parentName}` : ''}
         </div>
       </div>
-      <span className={`tdt-xpv ${st.cls}`}>{st.cls === 'r' ? 'Terminated' : `${formatNumber(entry.pv)} PV`}</span>
+      <span className={`tdt-xpv ${st.cls}`}>{st.cls === 'r' ? 'Terminated' : `Self ${formatNumber(entry.pv)} PV`}</span>
       <button type="button" className="tdt-xloc" aria-label="Show in tree" title="Show in tree"
         onClick={(e) => { e.stopPropagation(); onLocate(entry); }}>
         <Crosshair size={16} />
@@ -635,7 +720,7 @@ function buildView(all, { dq, dpv, op, stat, sort }) {
   return { list, counts, sum, total: all.length };
 }
 
-function LegExplorer({ focus, legs, initial, crawler, onClose, onLocate, onProfile }) {
+function LegExplorer({ focus, legs, initial, crawler, monthLabel, onClose, onLocate, onProfile }) {
   const { state, membersRef, indexRef, start, stop } = crawler;
   const legNames = useMemo(() => legNamesFor(legs), [legs]);
   const focusRef = useRef(focus);
@@ -696,7 +781,7 @@ function LegExplorer({ focus, legs, initial, crawler, onClose, onLocate, onProfi
   const rows = view.list.slice(first, last);
 
   const focusName = focus.name || `#${nid(focus)}`;
-  const scopeText = scope === 'all' ? `${focusName}'s whole team` : `Leg ${legNames[scope]} · ${legs[scope]?.name || nid(legs[scope] || {})}`;
+  const scopeText = `${scope === 'all' ? `${focusName}'s whole team` : `Leg ${legNames[scope]} · ${legs[scope]?.name || nid(legs[scope] || {})}`}${monthLabel ? ` · ${monthLabel}` : ''}`;
   const filterText = [
     dpv !== '' ? `${OP_TEXT[op]} ${formatNumber(dpv)} PV` : 'Any PV',
     dq.trim() ? `“${dq.trim()}”` : null
@@ -715,9 +800,9 @@ function LegExplorer({ focus, legs, initial, crawler, onClose, onLocate, onProfi
   const clearFilters = () => { setQ(''); setPv(''); setOp('eq'); setStat({ g: true, n: true, r: true }); };
 
   const exportCsv = () => {
-    const lines = [['Name', 'ID', 'Level', 'Leg', 'PV', 'Status'].map(csvCell).join(',')];
+    const lines = [['Name', 'ID', 'Level', 'Leg', 'Self PV', 'Status'].map(csvCell).join(',')];
     view.list.forEach((e) => {
-      const status = e.key === 'g' ? 'Bought' : e.key === 'r' ? 'Terminated' : 'No purchase';
+      const status = e.key === 'g' ? 'Purchased' : e.key === 'r' ? 'Terminated' : '0 PV';
       lines.push([e.node.name, e.id, e.depth, e.leg >= 0 ? (legNames[e.leg] || legLabel(e.leg)) : '', e.pv, status].map(csvCell).join(','));
     });
     const blob = new Blob([`\uFEFF${lines.join('\n')}`], { type: 'text/csv;charset=utf-8' });
@@ -781,7 +866,7 @@ function LegExplorer({ focus, legs, initial, crawler, onClose, onLocate, onProfi
                 ))}
               </div>
               <div className="tdt-field tdt-pvfield">
-                <input inputMode="numeric" value={pv} placeholder="PV e.g. 1500" aria-label="PV value"
+                <input inputMode="numeric" value={pv} placeholder="Self PV e.g. 1500" aria-label="PV value"
                   onChange={(e) => setPv(e.target.value.replace(/\D/g, '').slice(0, 9))} />
                 <em>PV</em>
               </div>
@@ -804,8 +889,8 @@ function LegExplorer({ focus, legs, initial, crawler, onClose, onLocate, onProfi
                 ))}
               </div>
               <select className="tdt-select" value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sort members">
-                <option value="pv_desc">Highest PV first</option>
-                <option value="pv_asc">Lowest PV first</option>
+                <option value="pv_desc">Highest Self PV first</option>
+                <option value="pv_asc">Lowest Self PV first</option>
                 <option value="level">Nearest first</option>
                 <option value="name">Name A–Z</option>
               </select>
@@ -816,7 +901,7 @@ function LegExplorer({ focus, legs, initial, crawler, onClose, onLocate, onProfi
         <div className="tdt-xsum">
           <div className="tdt-xsum-text">
             <strong>{formatNumber(total)}</strong> of {formatNumber(view.total)} members
-            <span> · {formatNumber(view.sum)} PV total</span>
+            <span> · {formatNumber(view.sum)} Self PV total</span>
             {collapsed && <em>{filterText}</em>}
           </div>
           <button type="button" className="tdt-link" onClick={() => setCollapsed((v) => !v)}>
@@ -852,18 +937,17 @@ function LegExplorer({ focus, legs, initial, crawler, onClose, onLocate, onProfi
 // ---------------------------------------------------------------------------
 // Member profile
 // ---------------------------------------------------------------------------
-function MemberSheet({ member, onClose }) {
+function MemberSheet({ member, monthLabel, onClose }) {
   const phone = toWhatsappNumber(member.mobile || member.mobile_no);
   const terminated = Number(member.status) === 0;
   const ring = terminated ? COLORS.red : Number(member.self_pv) > 0 ? COLORS.green : COLORS.slate;
   const items = [
     { k: 'Self PV', v: `${formatNumber(member.self_pv)} PV` },
-    { k: 'Group PV', v: `${formatNumber(member.total_group_pv)} PV` },
+    { k: 'Direct Referrals', v: formatNumber(getDirectCount(member)) },
     { k: 'Current Pin', v: member.curr_pin || '—' },
     { k: 'Highest Pin', v: member.max_pin || '—' },
     { k: 'KYC Status', v: formatKyc(member.kyc_status) },
     { k: 'Join date', v: formatJoinDate(member.join_date) },
-    { k: 'Direct downlines', v: formatNumber(member.children_count) },
     { k: 'Purchase amount', v: `₹ ${formatNumber(member.repurchase_amt)}` },
     { k: 'District / State', v: [member.district, member.state].filter(Boolean).join(', ') || '—' }
   ];
@@ -871,7 +955,7 @@ function MemberSheet({ member, onClose }) {
     <div className="tdt-ov" onClick={onClose}>
       <div className="tdt-dr" role="dialog" aria-label="Member profile" onClick={(e) => e.stopPropagation()}>
         <div className="tdt-dr-top">
-          <div className="tdt-dr-title">Member profile</div>
+          <div className="tdt-dr-title">Member profile{monthLabel ? ` · ${monthLabel}` : ''}</div>
           <button type="button" className="tdt-btn ic" aria-label="Close" onClick={onClose}><X size={18} /></button>
         </div>
         <div className="tdt-dr-who">
@@ -901,9 +985,39 @@ function MemberSheet({ member, onClose }) {
 // Main screen
 // ---------------------------------------------------------------------------
 export default function TreestructureUI({
-  buyerId, rootInfo, startNode = null, crawlRunning = false, refreshToken = 0, onClose, onUnauthorized
+  buyerId,
+  rootInfo,
+  startNode = null,
+  scopedRoot = null,
+  onResetScope = null,
+  monthKey: controlledMonthKey = '',
+  onMonthChange = null,
+  crawlRunning = false,
+  refreshToken = 0,
+  onClose,
+  onUnauthorized
 }) {
-  const [nav, setNav] = useState(() => (startNode ? { path: [startNode], idx: 1 } : { path: [], idx: 0 }));
+  const currentMonthKey = useMemo(() => getCurrentMonthKey(), []);
+  const [internalMonthKey, setInternalMonthKey] = useState(() => controlledMonthKey || currentMonthKey);
+  const activeMonthKey = controlledMonthKey || internalMonthKey;
+  const isViewingPastMonth = activeMonthKey !== currentMonthKey;
+  const selectedYear = activeMonthKey.slice(0, 4);
+  const selectedMonth = activeMonthKey.slice(4, 6);
+  const monthLabel = formatMonthKeyLabel(activeMonthKey);
+
+  const years = useMemo(() => {
+    const y = new Date().getFullYear();
+    return Array.from({ length: 5 }, (_, i) => String(y - i));
+  }, []);
+
+  const updateMonthKey = useCallback((nextYear, nextMonth) => {
+    const next = `${nextYear}${nextMonth}`;
+    if (typeof onMonthChange === 'function') onMonthChange(next);
+    else setInternalMonthKey(next);
+  }, [onMonthChange]);
+
+  const [nav, setNav] = useState(() => (!scopedRoot && startNode ? { path: [startNode], idx: 1 } : { path: [], idx: 0 }));
+  const [rootOverride, setRootOverride] = useState(null);
   const [, setVer] = useState(0);
   const [visible, setVisible] = useState(TREE_PAGE);
   const [winW, setWinW] = useState(() => window.innerWidth);
@@ -923,23 +1037,29 @@ export default function TreestructureUI({
   const failedRef = useRef(new Set());
   const sessionRef = useRef(0);
   const buyerRef = useRef(buyerId);
+  const monthKeyRef = useRef(activeMonthKey);
+  const isPastRef = useRef(isViewingPastMonth);
   const bumpRef = useRef(null);
   const stageRef = useRef(null);
   const crumbsRef = useRef(null);
   const dirRef = useRef('');
   const firstRefresh = useRef(true);
+  const firstMonthEffect = useRef(true);
   const unauthRef = useRef(false);
   const profileBusyRef = useRef(false);
 
   useEffect(() => { buyerRef.current = buyerId; }, [buyerId]);
+  useEffect(() => { monthKeyRef.current = activeMonthKey; isPastRef.current = isViewingPastMonth; }, [activeMonthKey, isViewingPastMonth]);
 
   const startId = startNode ? nid(startNode) : '';
+  const scopedId = scopedRoot ? nid(scopedRoot) : '';
   const startMounted = useRef(true);
   useEffect(() => {
     if (startMounted.current) { startMounted.current = false; return; }
-    if (startNode) setNav({ path: [startNode], idx: 1 });
+    if (scopedRoot) setNav({ path: [], idx: 0 });
+    else if (startNode) setNav({ path: [startNode], idx: 1 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startId]);
+  }, [startId, scopedId]);
 
   const scheduleRender = useCallback(() => {
     if (bumpRef.current) return;
@@ -957,11 +1077,12 @@ export default function TreestructureUI({
     if (onUnauthorized) onUnauthorized();
   }, [onUnauthorized]);
 
-  // One automatic retry (with jitter) for network errors, 5xx and 429. Never for 401 / other 4xx.
   const fetchKids = useCallback(async (pid, live) => {
+    const reqMonth = monthKeyRef.current;
+    const reqPast = isPastRef.current;
     for (let attempt = 0; ; attempt += 1) {
       try {
-        return await getTreeChildren(buyerRef.current, pid);
+        return await fetchTreeChildrenByMonth(buyerRef.current, pid, reqMonth, reqPast);
       } catch (e) {
         const s = e?.status;
         const fatal = s === 401 || (s >= 400 && s < 500 && s !== 429);
@@ -988,11 +1109,12 @@ export default function TreestructureUI({
       return existing;
     }
     const sid = sessionRef.current;
-    const live = () => sid === sessionRef.current && (!extraLive || extraLive());
+    const reqMonth = monthKeyRef.current;
+    const live = () => sid === sessionRef.current && reqMonth === monthKeyRef.current && (!extraLive || extraLive());
     failedRef.current.delete(pid);
     const p = limitTreeCalls(() => fetchKids(pid, live), prio, live)
       .then((json) => {
-        if (json === SKIPPED || sid !== sessionRef.current) return null;
+        if (json === SKIPPED || sid !== sessionRef.current || reqMonth !== monthKeyRef.current) return null;
         if (json?.success && Array.isArray(json.data)) {
           (prio === 'hi' ? kidsRef.current : scanRef.current).set(pid, json.data);
           return json.data;
@@ -1021,9 +1143,7 @@ export default function TreestructureUI({
   const crawler = useCrawler(ensureKids, sessionRef);
   const { reset: resetCrawler } = crawler;
 
-  // Re-sync / refresh: drop every cache, cancel queued work, start clean
-  useEffect(() => {
-    if (firstRefresh.current) { firstRefresh.current = false; return; }
+  const clearAllCaches = useCallback(() => {
     sessionRef.current += 1;
     unauthRef.current = false;
     kidsRef.current = new LruMap(CACHE_MAX);
@@ -1033,25 +1153,69 @@ export default function TreestructureUI({
     resetCrawler();
     setExplorer(null);
     scheduleRender();
-  }, [refreshToken, scheduleRender, resetCrawler]);
+  }, [scheduleRender, resetCrawler]);
 
-  // Leaving the screen: cancel everything that is still queued
+  useEffect(() => {
+    if (firstRefresh.current) { firstRefresh.current = false; return; }
+    clearAllCaches();
+  }, [refreshToken, clearAllCaches]);
+
+  // Reload tree & root Self PV whenever Month/Year changes
+  useEffect(() => {
+    if (firstMonthEffect.current) { firstMonthEffect.current = false; return; }
+    clearAllCaches();
+    setNav({ path: [], idx: 0 });
+    const targetRootId = scopedRoot ? nid(scopedRoot) : String(buyerId || '');
+    if (!targetRootId || !buyerId) return;
+    const sid = sessionRef.current;
+    fetchMemberProfileByMonth(buyerId, targetRootId, activeMonthKey, isViewingPastMonth)
+      .then((json) => {
+        if (sid === sessionRef.current && json?.success && json.data) {
+          setRootOverride(json.data);
+        }
+      })
+      .catch(() => {});
+  }, [activeMonthKey, isViewingPastMonth, buyerId, scopedRoot, clearAllCaches]);
+
+  useEffect(() => {
+    setRootOverride(null);
+  }, [scopedId, buyerId]);
+
   useEffect(() => () => {
     sessionRef.current += 1;
     clearTimeout(bumpRef.current);
   }, []);
 
-  const rootNode = useMemo(() => ({
-    buyer_id: buyerId,
-    name: rootInfo?.name || `Leader #${buyerId}`,
-    photo_url: rootInfo?.photo_url || null,
-    max_pin: rootInfo?.max_pin,
-    curr_pin: rootInfo?.curr_pin,
-    self_pv: rootInfo?.self_pv || 0,
-    total_group_pv: rootInfo?.total_group_pv || 0,
-    children_count: rootInfo?.children_count || 0,
-    status: 1
-  }), [buyerId, rootInfo?.name, rootInfo?.photo_url, rootInfo?.max_pin, rootInfo?.curr_pin, rootInfo?.self_pv, rootInfo?.total_group_pv, rootInfo?.children_count]);
+  const baseRoot = useMemo(() => {
+    if (scopedRoot) {
+      return {
+        buyer_id: nid(scopedRoot),
+        name: scopedRoot.name || `Associate #${nid(scopedRoot)}`,
+        photo_url: photoOf(scopedRoot),
+        max_pin: scopedRoot.max_pin || scopedRoot.highest_pin,
+        curr_pin: scopedRoot.curr_pin,
+        self_pv: getPv(scopedRoot),
+        children_count: getDirectCount(scopedRoot),
+        status: Number(scopedRoot.status ?? 1)
+      };
+    }
+    return {
+      buyer_id: buyerId,
+      name: rootInfo?.name || `Leader #${buyerId}`,
+      photo_url: rootInfo?.photo_url || null,
+      max_pin: rootInfo?.max_pin,
+      curr_pin: rootInfo?.curr_pin,
+      self_pv: rootInfo?.self_pv || 0,
+      children_count: rootInfo?.children_count || 0,
+      status: 1
+    };
+  }, [scopedRoot, buyerId, rootInfo?.name, rootInfo?.photo_url, rootInfo?.max_pin, rootInfo?.curr_pin, rootInfo?.self_pv, rootInfo?.children_count]);
+
+  const rootNode = useMemo(() => (
+    rootOverride && String(nid(rootOverride)) === String(nid(baseRoot))
+      ? { ...baseRoot, ...rootOverride }
+      : baseRoot
+  ), [baseRoot, rootOverride]);
 
   const trail = useMemo(() => [rootNode, ...nav.path], [rootNode, nav.path]);
   const idx = Math.min(nav.idx, trail.length - 1);
@@ -1087,13 +1251,13 @@ export default function TreestructureUI({
   useEffect(() => {
     setVisible(TREE_PAGE);
     if (stageRef.current) stageRef.current.scrollTo(0, 0);
-  }, [fid]);
+  }, [fid, activeMonthKey]);
 
-  const slot = winW < 761 ? 84 : 112;
-  const upW = winW < 761 ? 156 : 204;
+  const slot = winW < 761 ? 92 : 118;
+  const upW = winW < 761 ? 164 : 204;
   const availW = winW - 68;
 
-  const kidsTotal = kids ? kids.length : (Number(focus.children_count) || 0);
+  const kidsTotal = kids ? kids.length : getDirectCount(focus);
   const pref = viewPref.fid === fid ? viewPref.mode : 'auto';
   const mode = pref === 'auto' ? (kidsTotal * slot <= availW ? 'tree' : 'legs') : pref;
   const canToggle = kidsTotal > 1;
@@ -1105,14 +1269,14 @@ export default function TreestructureUI({
 
   useEffect(() => {
     if (needKey) needKey.split(',').forEach((id) => ensureKids(id));
-  }, [needKey, ensureKids]);
+  }, [needKey, ensureKids, activeMonthKey]);
 
   useEffect(() => {
     const active = crumbsRef.current?.querySelector('[data-active="1"]');
     if (active?.scrollIntoView) active.scrollIntoView({ inline: 'center', block: 'nearest' });
   }, [idx, trail.length]);
 
-  // Global search (name / ID) or PV shortcut
+  // Global search (name / ID / PV) respecting selected month
   const pvIntent = useMemo(() => parsePvQuery(search), [search]);
   useEffect(() => {
     const q = search.trim();
@@ -1121,7 +1285,7 @@ export default function TreestructureUI({
     const timer = setTimeout(async () => {
       setSearching(true);
       try {
-        const json = await searchLifelines(buyerId, q);
+        const json = await searchLifelinesByMonth(buyerId, q, activeMonthKey, isViewingPastMonth);
         if (sid !== sessionRef.current) return;
         const list = Array.isArray(json?.data) ? json.data : json?.data?.results || [];
         setResults(list.slice(0, 20));
@@ -1131,9 +1295,9 @@ export default function TreestructureUI({
       } finally {
         if (sid === sessionRef.current) setSearching(false);
       }
-    }, 400);
+    }, 350);
     return () => clearTimeout(timer);
-  }, [search, buyerId, pvIntent, reportUnauthorized]);
+  }, [search, buyerId, pvIntent, activeMonthKey, isViewingPastMonth, reportUnauthorized]);
 
   const openProfile = useCallback(async (node) => {
     const memberId = nid(node);
@@ -1141,7 +1305,7 @@ export default function TreestructureUI({
     profileBusyRef.current = true;
     const sid = sessionRef.current;
     try {
-      const json = await getMemberFullProfile(buyerRef.current, memberId);
+      const json = await fetchMemberProfileByMonth(buyerRef.current, memberId, monthKeyRef.current, isPastRef.current);
       if (sid !== sessionRef.current) return;
       if (json?.success) setMember(json.data);
     } catch (e) {
@@ -1174,7 +1338,6 @@ export default function TreestructureUI({
   const closeMember = useCallback(() => setMember(null), []);
   const dismissHint = useCallback(() => { setHintOn(false); store.set(HINT_KEY, '1'); }, []);
 
-  // "Show in tree": rebuild the path from the scan index, then free the scan memory
   const locate = useCallback((entry, headPath) => {
     const index = crawler.indexRef.current;
     const chain = [];
@@ -1192,12 +1355,10 @@ export default function TreestructureUI({
   const shownKids = kids ? kids.slice(0, visible) : EMPTY;
   const ancestors = trail.slice(Math.max(0, idx - 2), idx);
   const hiddenAbove = Math.max(0, idx - 2);
-  const selfPv = getPv(focus);
   const pinText = focus.max_pin || focus.pin || focus.curr_pin || '';
-  const groupPv = focus.total_group_pv ?? focus.groupPv ?? focus.group_pv;
   const focusLegs = kids || EMPTY;
+  const directCount = kids ? kids.length : getDirectCount(focus);
 
-  // The opened member always sits in the middle of the screen (wide trees scroll from the centre)
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return undefined;
@@ -1205,14 +1366,19 @@ export default function TreestructureUI({
       el.scrollLeft = Math.max(0, (el.scrollWidth - el.clientWidth) / 2);
     });
     return () => cancelAnimationFrame(raf);
-  }, [fid, shownKids.length, mode, winW]);
+  }, [fid, shownKids.length, mode, winW, activeMonthKey]);
 
   return (
     <div className="tdt" style={{ '--slot': `${slot}px`, '--upw': `${upW}px` }}>
       <header className="tdt-top">
         <button type="button" className="tdt-btn ic" onClick={onClose} aria-label="Close tree"><ArrowLeft size={18} /></button>
         <div className="tdt-brand"><BrandLogo tagline={false} /></div>
-        <h2 className="tdt-title">Your Group</h2>
+        <h2 className="tdt-title">{scopedRoot ? (scopedRoot.name || `ID ${scopedId}`) : 'Your Group'}</h2>
+        {scopedRoot && typeof onResetScope === 'function' && (
+          <button type="button" className="tdt-btn" onClick={onResetScope}>
+            <span>Full Group</span>
+          </button>
+        )}
         <div className="tdt-sbox">
           <Search size={16} />
           <input className="tdt-in" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, ID or PV"
@@ -1225,8 +1391,8 @@ export default function TreestructureUI({
                   onClick={() => { setSearch(''); setResults([]); openExplorer({ scope: 'all', op: pvIntent.op, pv: pvIntent.pv }); }}>
                   <span className="ico"><SlidersHorizontal size={15} /></span>
                   <span>
-                    <b>Members with {OP_TEXT[pvIntent.op]} {formatNumber(pvIntent.pv)} PV</b>
-                    <small>in {focus.name || `#${fid}`}'s team · scan and list</small>
+                    <b>Members with {OP_TEXT[pvIntent.op]} {formatNumber(pvIntent.pv)} Self PV</b>
+                    <small>in {focus.name || `#${fid}`}&apos;s team · scan and list</small>
                   </span>
                   <ChevronRight size={16} />
                 </div>
@@ -1239,7 +1405,7 @@ export default function TreestructureUI({
                   onClick={() => { setSearch(''); setResults([]); openProfile(r); }}>
                   <span>
                     <b>{r.name || `Associate #${nid(r)}`}</b>
-                    <small>ID {nid(r)}</small>
+                    <small>ID {nid(r)} · Self {formatNumber(getPv(r))} PV · Direct {formatNumber(getDirectCount(r))}</small>
                   </span>
                 </div>
               ))}
@@ -1258,13 +1424,18 @@ export default function TreestructureUI({
       <div className="tdt-crumbbar">
         <button type="button" className="tdt-btn" disabled={idx === 0} onClick={() => setIdx(idx - 1)}><ChevronUp size={15} /><span className="t">Back</span></button>
         <button type="button" className="tdt-btn" disabled={idx === 0} onClick={() => setIdx(0)}><ChevronsUp size={15} /><span className="t">Top</span></button>
+        {isViewingPastMonth && (
+          <span className="tdt-tag" style={{ background: '#FEF3C7', color: '#92400E', flex: 'none' }}>
+            History: {monthLabel}
+          </span>
+        )}
         <div className="tdt-crumbs" ref={crumbsRef}>
           {trail.map((t, i) => (
             <React.Fragment key={nid(t) + i}>
               {i > 0 && <span className="tdt-sep">›</span>}
               <button type="button" data-active={i === idx ? '1' : '0'}
                 className={`tdt-crumb${i === idx ? ' on' : ''}${i > idx ? ' fw' : ''}`} onClick={() => setIdx(i)}>
-                {i === 0 ? 'You' : (t.name || nid(t))}
+                {i === 0 ? (scopedRoot ? (t.name || nid(t)) : 'You') : (t.name || nid(t))}
               </button>
             </React.Fragment>
           ))}
@@ -1273,7 +1444,28 @@ export default function TreestructureUI({
 
       <div className="tdt-tools">
         <Legend />
-        <div className="tdt-tools-right">
+        <div className="tdt-tools-right" style={{ flexWrap: 'wrap' }}>
+          <select
+            className="tdt-select"
+            aria-label="Month"
+            style={{ height: 34, padding: '0 8px', fontSize: 12 }}
+            value={selectedMonth}
+            onChange={(e) => updateMonthKey(selectedYear, e.target.value)}
+          >
+            {Array.from({ length: 12 }, (_, i) => {
+              const m = String(i + 1).padStart(2, '0');
+              return <option key={m} value={m}>{new Date(2000, i, 1).toLocaleString('en-IN', { month: 'short' })}</option>;
+            })}
+          </select>
+          <select
+            className="tdt-select"
+            aria-label="Year"
+            style={{ height: 34, padding: '0 8px', fontSize: 12 }}
+            value={selectedYear}
+            onChange={(e) => updateMonthKey(e.target.value, selectedMonth)}
+          >
+            {years.map((y) => <option key={y} value={y}>{y}</option>)}
+          </select>
           {canToggle && (
             <div className="tdt-seg compact" role="radiogroup" aria-label="View">
               <button type="button" role="radio" aria-checked={mode === 'tree'} className={mode === 'tree' ? 'on' : ''}
@@ -1291,7 +1483,7 @@ export default function TreestructureUI({
       {hintOn && (
         <div className="tdt-hint" role="note">
           <Info size={13} />
-          <span style={{ flex: 1 }}>Tap any member to open their team. The opened member stays in the centre.</span>
+          <span style={{ flex: 1 }}>Tap any member to open their team. Green = Purchased, Grey = 0 PV, Red = Terminated.</span>
           <button type="button" aria-label="Hide tip" onClick={dismissHint}
             style={{ display: 'grid', placeItems: 'center', border: 0, background: 'none', padding: 2, color: 'inherit', cursor: 'pointer' }}>
             <X size={14} />
@@ -1300,7 +1492,7 @@ export default function TreestructureUI({
       )}
 
       <div className="tdt-stage" ref={stageRef}>
-        <div className={`tdt-inner ${mode === 'legs' ? 'legs' : ''} ${dirRef.current}`} key={fid}>
+        <div className={`tdt-inner ${mode === 'legs' ? 'legs' : ''} ${dirRef.current}`} key={`${fid}-${activeMonthKey}`}>
           <div className="tdt-up">
             {hiddenAbove > 0 && (
               <>
@@ -1313,25 +1505,32 @@ export default function TreestructureUI({
               const pos = idx - ancestors.length + i;
               return (
                 <React.Fragment key={nid(a) + pos}>
-                  <button type="button" className={`tdt-apill${as.cls === 'r' ? ' t' : ''}`} style={{ '--fc': as.color }} onClick={() => setIdx(pos)}>
+                  <button
+                    type="button"
+                    className={`tdt-apill${as.cls === 'r' ? ' t' : ''}`}
+                    style={{ '--fc': as.color, backgroundColor: as.bg, borderColor: as.color }}
+                    onClick={() => setIdx(pos)}
+                  >
                     <Avatar name={a.name} id={nid(a)} photoUrl={photoOf(a)} color={as.color} size={24} fontSize={8} />
-                    <span className="n">{pos === 0 ? 'You' : (a.name || nid(a))}</span>
+                    <span className="n">{pos === 0 && !scopedRoot ? 'You' : (a.name || nid(a))}</span>
                   </button>
                   <div className="tdt-vline" style={{ '--h': '10px' }} />
                 </React.Fragment>
               );
             })}
 
-            <div className={`tdt-fcard${st.cls === 'r' ? ' t' : ''}`} style={{ '--fc': st.color, '--fs': st.soft }}>
+            <div
+              className={`tdt-fcard${st.cls === 'r' ? ' t' : ''}`}
+              style={{ '--fc': st.color, '--fs': st.soft, backgroundColor: st.bg, borderColor: st.color }}
+            >
               {idx > 0 && <span className="tdt-lvl">Level {idx}</span>}
               <button type="button" className="inf" aria-label="View profile" onClick={() => openProfile(focus)}><Info size={14} /></button>
               <Avatar name={focus.name} id={fid} photoUrl={photoOf(focus)} color={st.color} size={52} fontSize={16} />
-              <div className="nm">{focus.name || `Associate #${fid}`}{idx === 0 ? ' (You)' : ''}</div>
+              <div className="nm">{focus.name || `Associate #${fid}`}{idx === 0 && !scopedRoot ? ' (You)' : ''}</div>
               <div className="id">ID {fid}{pinText ? ` • ${pinText}` : ''}</div>
               <div className="tdt-stats">
-                <span className={`tdt-tag ${st.cls}`}>{st.cls === 'r' ? 'Terminated' : `Self ${formatNumber(selfPv)} PV`}</span>
-                {groupPv !== undefined && groupPv !== null && Number(groupPv) > 0 && <span className="tdt-tag">GV {formatNumber(groupPv)}</span>}
-                {kids && <span className="tdt-tag">{formatNumber(kids.length)} direct</span>}
+                <span className={`tdt-tag ${st.cls}`}>{st.tag}</span>
+                <span className="tdt-tag">{formatNumber(directCount)} direct</span>
               </div>
               {kids && kids.length > 0 && <Mix kids={kids} />}
             </div>
@@ -1346,11 +1545,11 @@ export default function TreestructureUI({
             </div>
           )}
           {kids && kids.length === 0 && (
-            <div className="tdt-note">{crawlRunning ? 'Your group is still updating...' : 'No downline enrolled yet'}</div>
+            <div className="tdt-note">{crawlRunning && !isViewingPastMonth ? 'Your group is still updating...' : 'No downline enrolled yet'}</div>
           )}
 
           {mode === 'legs' && kids && kids.length > 0 && (
-            <LegsGallery key={fid} kids={kids} onOpen={openLeg} onExplore={(i) => openExplorer({ scope: i })} />
+            <LegsGallery key={`${fid}-${activeMonthKey}`} kids={kids} onOpen={openLeg} onExplore={(i) => openExplorer({ scope: i })} />
           )}
 
           {mode === 'tree' && shownKids.length > 0 && (
@@ -1372,10 +1571,19 @@ export default function TreestructureUI({
 
       {trail.length > 1 && <DepthRail trail={trail} idx={idx} onChange={setIdx} />}
       {explorer && (
-        <LegExplorer key={explorer.id} focus={focus} legs={focusLegs} initial={explorer.init} crawler={crawler}
-          onClose={closeExplorer} onLocate={locate} onProfile={openProfile} />
+        <LegExplorer
+          key={`${explorer.id}-${activeMonthKey}`}
+          focus={focus}
+          legs={focusLegs}
+          initial={explorer.init}
+          crawler={crawler}
+          monthLabel={monthLabel}
+          onClose={closeExplorer}
+          onLocate={locate}
+          onProfile={openProfile}
+        />
       )}
-      {member && <MemberSheet member={member} onClose={closeMember} />}
+      {member && <MemberSheet member={member} monthLabel={monthLabel} onClose={closeMember} />}
     </div>
   );
 }
