@@ -24,7 +24,7 @@ const COLORS = { green: '#16A34A', red: '#DC2626', slate: '#94A3B8', amber: '#F5
 const TREE_PAGE = 40;
 const CAP = 4;
 const MAX_DEPTH = 6;
-const MATRIX_PAGE = 50;
+const REPORT_BATCH = 25;
 const MAX_PARALLEL = 4;
 const MIN_LOADER_MS = 700;
 const PULL_TRIGGER = 64;
@@ -34,6 +34,28 @@ const PULL_TRIGGER = 64;
 // ---------------------------------------------------------------------------
 const numberFmt = new Intl.NumberFormat('en-IN');
 const formatNumber = (v) => numberFmt.format(Number(v || 0));
+
+// Smart Indian compact formatter: safely displays up to 500 Cr+ without breaking UI
+const formatCompactIndian = (v, { compactFrom = 1e5 } = {}) => {
+  const num = Number(v || 0);
+  if (!Number.isFinite(num)) return '0';
+  const abs = Math.abs(num);
+  const sign = num < 0 ? '-' : '';
+  if (abs >= 1e7) {
+    const cr = abs / 1e7;
+    const str = cr >= 100
+      ? numberFmt.format(Math.round(cr))
+      : cr.toFixed(cr >= 10 ? 1 : 2).replace(/\.0+$|(\.\d*[1-9])0+$/, '$1');
+    return `${sign}${str} Cr`;
+  }
+  if (abs >= compactFrom && abs >= 1e5) {
+    const lk = abs / 1e5;
+    const str = lk.toFixed(lk >= 10 ? 1 : 2).replace(/\.0+$|(\.\d*[1-9])0+$/, '$1');
+    return `${sign}${str} L`;
+  }
+  return numberFmt.format(Math.round(num));
+};
+
 const nid = (n) => String(n?.buyer_id ?? n?.id ?? '');
 const store = {
   get: (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } },
@@ -175,15 +197,10 @@ const formatPersonLabel = (name, id) => {
 };
 
 // ---- Report helpers ----
-const getRowPv = (row, m, i) => Number(row?.monthly_pv?.[m] ?? (i === 0 ? row?.current_month_pv || 0 : 0));
-const getRowAmt = (row, m, i) => Number(row?.monthly_purchase_amt?.[m] ?? (i === 0 ? row?.repurchase_amt || 0 : 0));
+const getRowSelectedPv = (row, m) => Number(row?.monthly_pv?.[m] ?? row?.current_month_pv ?? 0);
+const getRowSelectedAmt = (row, m) => Number(row?.monthly_purchase_amt?.[m] ?? row?.repurchase_amt ?? 0);
 const matchesLeg = (row, letter) =>
   String(row?.leg_type || '').replace(/^leg\s*/i, '').trim().toUpperCase() === String(letter).toUpperCase();
-const splitMonth = (m) => {
-  const s = String(m || '');
-  const i = s.indexOf(' (');
-  return i === -1 ? { label: s, tag: '' } : { label: s.slice(0, i), tag: s.slice(i + 2).replace(')', '') };
-};
 
 // Strict Tree Color Rule: Red = Terminated, Green = Self PV > 0, Grey = Self PV 0
 const getRing = (n) => {
@@ -744,13 +761,17 @@ function TreeScreen({
 }
 
 // ---------------------------------------------------------------------------
-// Report row (Card-based + Monthly History Switcher)
+// Compact Report Row (Shows Selected Month PV & Amount Only — No Previous Months Clutter)
 // ---------------------------------------------------------------------------
-const ReportRow = memo(function ReportRow({ row, months, activeIdx, rank, onPickMonth }) {
-  const pv = getRowPv(row, months[activeIdx], activeIdx);
-  const amt = getRowAmt(row, months[activeIdx], activeIdx);
+const ReportRow = memo(function ReportRow({ row, pv, amt, rank, onOpen }) {
   return (
-    <div className="rp-row">
+    <div
+      className="rp-row"
+      role="button"
+      tabIndex={0}
+      onClick={() => onOpen(row)}
+      onKeyDown={(e) => { if (e.key === 'Enter') onOpen(row); }}
+    >
       <div className="rp-who">
         <div className="rp-rank">{rank}</div>
         <div style={{ minWidth: 0 }}>
@@ -758,26 +779,14 @@ const ReportRow = memo(function ReportRow({ row, months, activeIdx, rank, onPick
           <div className="rp-meta">
             <span>ID {row.buyer_id}</span>
             {row.leg_type && <span className="lg">{row.leg_type}</span>}
-            {row.district && <span>{row.district}</span>}
+            {row.district && <span className="dist">{row.district}</span>}
           </div>
         </div>
       </div>
 
-      <div className="rp-main">
-        <div className="pv">{formatNumber(pv)}<small>PV</small></div>
-        <div className="amt">₹ {formatNumber(amt)}</div>
-      </div>
-
-      <div className="rp-hist">
-        {months.map((m, i) => {
-          const v = getRowPv(row, m, i);
-          return (
-            <button key={m} type="button" className={`rp-h${i === activeIdx ? ' on' : ''}`} onClick={() => onPickMonth(i)}>
-              <span>{splitMonth(m).label}</span>
-              <b className={v > 0 ? '' : 'z'}>{v > 0 ? `${formatNumber(v)} PV` : '—'}</b>
-            </button>
-          );
-        })}
+      <div className="rp-main" title={`${formatNumber(pv)} PV • ₹ ${formatNumber(amt)}`}>
+        <div className="pv">{formatCompactIndian(pv, { compactFrom: 1e7 })}<small>PV</small></div>
+        <div className="amt">₹ {formatCompactIndian(amt, { compactFrom: 1e7 })}</div>
       </div>
     </div>
   );
@@ -877,13 +886,13 @@ export default function LifelinesPage() {
   const [joiningLegTab, setJoiningLegTab] = useState('all');
   const [historyMonthFilter, setHistoryMonthFilter] = useState('all');
 
-  // Shared Month & Year selector (works across Overview, Tree, Active Builders, Reports, Purchasers)
+  // Shared Month & Year state (synced across Overview, Tree, Active Builders, Reports, Purchasers)
   const [selectedYear, setSelectedYear] = useState(currentYearStr);
   const [selectedMonth, setSelectedMonth] = useState(currentMonthStr);
   const monthKey = `${selectedYear}${selectedMonth}`;
   const isViewingPastMonth = monthKey !== currentMonthKey;
 
-  // Active Builders state (dedicated fast API, grouped by root leg with swipe support)
+  // Active Builders state
   const [buildersPayload, setBuildersPayload] = useState({ rootLegs: [], byLeg: {}, count: 0, hasSnapshotData: true });
   const [loadingBuilders, setLoadingBuilders] = useState(false);
   const [activeBuilderLeg, setActiveBuilderLeg] = useState('A');
@@ -906,22 +915,17 @@ export default function LifelinesPage() {
     hasSnapshotData: true
   });
 
-  // Reports state
+  // Reports state (Infinite scroll + Swipeable 12-month strip)
   const [assistantQuery, setAssistantQuery] = useState('');
   const [reportInput, setReportInput] = useState('');
   const [matrixData, setMatrixData] = useState([]);
-  const [matrixMonths, setMatrixMonths] = useState(() => {
-    const d = new Date();
-    return [0, 1, 2].map((i) => {
-      const x = new Date(d.getFullYear(), d.getMonth() - i, 1);
-      return `${x.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })}${i === 0 ? ' (Current / Live)' : ' (Closed)'}`;
-    });
-  });
+  const [matrixMonths, setMatrixMonths] = useState([]);
   const [loadingAssistant, setLoadingAssistant] = useState(false);
-  const [matrixPage, setMatrixPage] = useState(0);
   const [selectedLegFilter, setSelectedLegFilter] = useState('all');
-  const [reportMonthIdx, setReportMonthIdx] = useState(0);
+  const [visibleReportCount, setVisibleReportCount] = useState(REPORT_BATCH);
   const reportSwipeRef = useRef({ x: 0, y: 0, active: false });
+  const reportMonthTrackRef = useRef(null);
+  const reportSentinelRef = useRef(null);
 
   const [gate, setGate] = useState(Boolean(initialId));
   const [pull, setPull] = useState(0);
@@ -1036,7 +1040,7 @@ export default function LifelinesPage() {
     setAssistantQuery('');
     setReportInput('');
     setSelectedLegFilter('all');
-    setReportMonthIdx(0);
+    setVisibleReportCount(REPORT_BATCH);
     setBuilderSearch('');
     setSyncing(false);
     setLiveBanner('');
@@ -1155,7 +1159,7 @@ export default function LifelinesPage() {
       if (sid !== sessionRef.current || rid !== assistReqRef.current) return;
       if (json?.success && Array.isArray(json.data)) {
         setMatrixData(json.data);
-        setMatrixPage(0);
+        setVisibleReportCount(REPORT_BATCH);
         if (Array.isArray(json.months) && json.months.length) setMatrixMonths(json.months);
       } else {
         setMatrixData([]);
@@ -1267,7 +1271,9 @@ export default function LifelinesPage() {
 
   useEffect(() => {
     const q = reportInput.trim();
-    const t = setTimeout(() => setAssistantQuery(q), 350);
+    // Only trigger server query for structured queries (e.g. "pv > 1000", "terminated"); plain text filters instantaneously on client
+    const isServerQuery = /(pv|terminated|inactive|greater|less|above|below|>|<|leg\s+[a-z])/i.test(q);
+    const t = setTimeout(() => setAssistantQuery(isServerQuery ? q : ''), 350);
     return () => clearTimeout(t);
   }, [reportInput]);
 
@@ -1308,13 +1314,22 @@ export default function LifelinesPage() {
     loadAssistant(activeIdRef.current, assistantQuery, monthKeyRef.current, sessionRef.current);
   }, [assistantQuery, loadAssistant]);
 
-  // Auto-scroll active leg pill into view when swiping
+  // Auto-scroll active leg pill into view when swiping Active Builders
   useEffect(() => {
     const activeEl = legPillsRef.current?.querySelector('[aria-selected="true"]');
     if (activeEl?.scrollIntoView) {
       activeEl.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
     }
   }, [activeBuilderLeg]);
+
+  // Auto-scroll active month pill into view in Reports strip
+  useEffect(() => {
+    if (activeTab !== 'assistant') return;
+    const activeEl = reportMonthTrackRef.current?.querySelector('[aria-selected="true"]');
+    if (activeEl?.scrollIntoView) {
+      activeEl.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+    }
+  }, [monthKey, activeTab]);
 
   const handleSyncComplete = useCallback(() => {
     const now = Date.now();
@@ -1712,49 +1727,154 @@ export default function LifelinesPage() {
     }
   };
 
-  // ----- Reports (Swipeable Month Switcher + Client-side Leg Filter) -----
-  useEffect(() => { setReportMonthIdx(0); setMatrixPage(0); }, [monthKey]);
+  // ----- Reports (Compact 12-Month Swipe Strip, Leg PV/Amount Pills, Infinite Scroll) -----
+  const reportMonthOptions = useMemo(() => {
+    const list = [];
+    const base = new Date();
+    for (let i = 0; i < 12; i += 1) {
+      const d = new Date(base.getFullYear(), base.getMonth() - i, 1);
+      const y = String(d.getFullYear());
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      list.push({
+        key: `${y}${m}`,
+        year: y,
+        month: m,
+        label: d.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }),
+        tag: i === 0 ? 'Live' : 'Closed'
+      });
+    }
+    return list;
+  }, []);
 
-  const safeMonthIdx = Math.min(reportMonthIdx, Math.max(0, matrixMonths.length - 1));
+  const activeReportMonthIdx = useMemo(() => {
+    const idx = reportMonthOptions.findIndex((m) => m.key === monthKey);
+    return idx >= 0 ? idx : 0;
+  }, [reportMonthOptions, monthKey]);
+
+  const selectReportMonthOption = useCallback((opt) => {
+    if (!opt) return;
+    setSelectedYear(opt.year);
+    setSelectedMonth(opt.month);
+    setVisibleReportCount(REPORT_BATCH);
+  }, []);
+
+  const shiftReportMonth = useCallback((delta) => {
+    const nextIdx = activeReportMonthIdx + delta;
+    if (nextIdx >= 0 && nextIdx < reportMonthOptions.length) {
+      selectReportMonthOption(reportMonthOptions[nextIdx]);
+    }
+  }, [activeReportMonthIdx, reportMonthOptions, selectReportMonthOption]);
+
+  const primaryMatrixMonth = matrixMonths[0] || '';
 
   const buyersInMonth = useMemo(
-    () => matrixData.filter((r) => getRowPv(r, matrixMonths[safeMonthIdx], safeMonthIdx) > 0),
-    [matrixData, matrixMonths, safeMonthIdx]
+    () => matrixData.filter((r) => getRowSelectedPv(r, primaryMatrixMonth) > 0),
+    [matrixData, primaryMatrixMonth]
   );
 
-  const legOptions = useMemo(() => [
-    { leg: 'all', label: 'All', name: '', count: buyersInMonth.length },
-    ...directLegs.map((l, i) => {
+  // Leg selector pills: ONLY "All", "Leg A", "Leg B", "Leg C"... + Leg Total PV & Amount (no node name)
+  const legOptions = useMemo(() => {
+    const allBuyersPv = buyersInMonth.reduce((s, r) => s + getRowSelectedPv(r, primaryMatrixMonth), 0);
+    const allBuyersAmt = buyersInMonth.reduce((s, r) => s + getRowSelectedAmt(r, primaryMatrixMonth), 0);
+
+    const perLegs = directLegs.map((l, i) => {
       const letter = l.leg || String.fromCharCode(65 + i);
+      const legRows = buyersInMonth.filter((r) => matchesLeg(r, letter));
+      const rowsPv = legRows.reduce((s, r) => s + getRowSelectedPv(r, primaryMatrixMonth), 0);
+      const rowsAmt = legRows.reduce((s, r) => s + getRowSelectedAmt(r, primaryMatrixMonth), 0);
+      const officialPv = Number(l.total_leg_subtree_pv ?? l.pv ?? 0);
+      const officialAmt = Number(l.total_leg_repurchase_amt ?? l.repurchase_amt ?? 0);
+      const officialBuyers = Number(l.active_purchasers ?? l.active_members ?? 0);
+
       return {
         leg: letter,
         label: `Leg ${letter}`,
-        name: l.head_name || l.name || '',
-        count: buyersInMonth.filter((r) => matchesLeg(r, letter)).length
+        count: Math.max(officialBuyers, legRows.length),
+        pv: Math.max(officialPv, rowsPv),
+        amt: Math.max(officialAmt, rowsAmt)
       };
-    })
-  ], [buyersInMonth, directLegs]);
+    });
+
+    return [
+      {
+        leg: 'all',
+        label: 'All',
+        count: Math.max(activeCount, buyersInMonth.length),
+        pv: Math.max(Number(totalNetworkPv || 0), allBuyersPv),
+        amt: Math.max(Number(totalTeamRepurchaseAmt || 0), allBuyersAmt)
+      },
+      ...perLegs
+    ];
+  }, [buyersInMonth, primaryMatrixMonth, directLegs, activeCount, totalNetworkPv, totalTeamRepurchaseAmt]);
 
   const filteredRows = useMemo(() => {
-    const list = selectedLegFilter === 'all' ? buyersInMonth : buyersInMonth.filter((r) => matchesLeg(r, selectedLegFilter));
-    return [...list].sort((a, b) =>
-      getRowPv(b, matrixMonths[safeMonthIdx], safeMonthIdx) - getRowPv(a, matrixMonths[safeMonthIdx], safeMonthIdx));
-  }, [buyersInMonth, selectedLegFilter, matrixMonths, safeMonthIdx]);
+    const legFiltered = selectedLegFilter === 'all'
+      ? buyersInMonth
+      : buyersInMonth.filter((r) => matchesLeg(r, selectedLegFilter));
 
-  const pagedRows = useMemo(
-    () => filteredRows.slice(matrixPage * MATRIX_PAGE, (matrixPage + 1) * MATRIX_PAGE),
-    [filteredRows, matrixPage]
+    const q = reportInput.trim().toLowerCase();
+    const isServerQuery = /(pv|terminated|inactive|greater|less|above|below|>|<|leg\s+[a-z])/i.test(q);
+    const searched = (!q || isServerQuery)
+      ? legFiltered
+      : legFiltered.filter((r) =>
+          `${r.buyer_id} ${r.name || ''} ${r.mobile_no || ''} ${r.district || ''} ${r.leg_type || ''}`
+            .toLowerCase()
+            .includes(q)
+        );
+
+    return [...searched].sort(
+      (a, b) => getRowSelectedPv(b, primaryMatrixMonth) - getRowSelectedPv(a, primaryMatrixMonth)
+    );
+  }, [buyersInMonth, selectedLegFilter, reportInput, primaryMatrixMonth]);
+
+  useEffect(() => {
+    setVisibleReportCount(REPORT_BATCH);
+  }, [monthKey, selectedLegFilter, reportInput, matrixData.length]);
+
+  const visibleReportRows = useMemo(
+    () => filteredRows.slice(0, visibleReportCount),
+    [filteredRows, visibleReportCount]
+  );
+  const hasMoreReportRows = visibleReportCount < filteredRows.length;
+
+  // Lightweight IntersectionObserver for smooth infinite scroll (zero extra API hits)
+  useEffect(() => {
+    if (activeTab !== 'assistant' || !hasMoreReportRows || loadingAssistant) return undefined;
+    const node = reportSentinelRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return undefined;
+
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setVisibleReportCount((prev) => Math.min(filteredRows.length, prev + REPORT_BATCH));
+        }
+      },
+      { rootMargin: '200px 0px' }
+    );
+    obs.observe(node);
+    return () => obs.disconnect();
+  }, [activeTab, hasMoreReportRows, loadingAssistant, filteredRows.length]);
+
+  const activeLegOption = useMemo(
+    () => legOptions.find((o) => o.leg === selectedLegFilter) || legOptions[0],
+    [legOptions, selectedLegFilter]
   );
 
-  const reportTotals = useMemo(() => filteredRows.reduce((acc, r) => ({
-    pv: acc.pv + getRowPv(r, matrixMonths[safeMonthIdx], safeMonthIdx),
-    amt: acc.amt + getRowAmt(r, matrixMonths[safeMonthIdx], safeMonthIdx)
-  }), { pv: 0, amt: 0 }), [filteredRows, matrixMonths, safeMonthIdx]);
-
-  const shiftReportMonth = useCallback((delta) => {
-    setReportMonthIdx((i) => Math.min(matrixMonths.length - 1, Math.max(0, i + delta)));
-    setMatrixPage(0);
-  }, [matrixMonths.length]);
+  const reportTotals = useMemo(() => {
+    const listTotals = filteredRows.reduce((acc, r) => ({
+      pv: acc.pv + getRowSelectedPv(r, primaryMatrixMonth),
+      amt: acc.amt + getRowSelectedAmt(r, primaryMatrixMonth)
+    }), { pv: 0, amt: 0 });
+    const hasSearchText = Boolean(reportInput.trim());
+    if (!hasSearchText && activeLegOption) {
+      return {
+        pv: Math.max(activeLegOption.pv, listTotals.pv),
+        amt: Math.max(activeLegOption.amt, listTotals.amt),
+        buyers: Math.max(activeLegOption.count, filteredRows.length)
+      };
+    }
+    return { pv: listTotals.pv, amt: listTotals.amt, buyers: filteredRows.length };
+  }, [filteredRows, primaryMatrixMonth, reportInput, activeLegOption]);
 
   const onReportTouchStart = (e) => {
     if (!e.touches?.[0]) return;
@@ -1766,8 +1886,9 @@ export default function LifelinesPage() {
     s.active = false;
     const dx = e.changedTouches[0].clientX - s.x;
     const dy = e.changedTouches[0].clientY - s.y;
-    if (Math.abs(dx) >= 44 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-      shiftReportMonth(dx > 0 ? 1 : -1);
+    if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+      // Swipe right-to-left => older month (matches strip order: Dec -> Nov -> Oct)
+      shiftReportMonth(dx < 0 ? 1 : -1);
     }
   };
 
@@ -1997,12 +2118,12 @@ export default function LifelinesPage() {
             </div>
 
             <div className="ll-stats">
-              <div className="ll-card ll-stat dk">
+              <div className="ll-card ll-stat dk" title={`${formatNumber(totalNetworkPv)} PV • ₹ ${formatNumber(totalTeamRepurchaseAmt)}`}>
                 <div className="ico"><TrendingUp size={19} /></div>
                 <div className="l">Total Group PV</div>
-                <div className="v">{formatNumber(totalNetworkPv)}<small>PV</small></div>
+                <div className="v">{formatCompactIndian(totalNetworkPv, { compactFrom: 1e7 })}<small>PV</small></div>
                 <div className="n">Combined PV of your entire group for {formatMonthKeyLabel(monthKey)}.</div>
-                <div className="rs">≈ ₹ {formatNumber(totalTeamRepurchaseAmt)} total team purchase</div>
+                <div className="rs">≈ ₹ {formatCompactIndian(totalTeamRepurchaseAmt, { compactFrom: 1e7 })} total team purchase</div>
               </div>
 
               <div className="ll-card ll-stat">
@@ -2090,6 +2211,8 @@ export default function LifelinesPage() {
                 {directLegs.length > 0 ? directLegs.map((leg, i) => {
                   const letter = leg.leg || String.fromCharCode(65 + i);
                   const headId = leg.head_id || leg.buyer_id;
+                  const legPv = leg.total_leg_subtree_pv ?? leg.pv ?? 0;
+                  const legAmt = leg.total_leg_repurchase_amt ?? leg.repurchase_amt ?? 0;
                   return (
                     <button type="button" key={headId || i} className="ll-leg" onClick={() => openLeg(leg)}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: '1 1 170px' }}>
@@ -2105,9 +2228,9 @@ export default function LifelinesPage() {
                           </div>
                         </div>
                       </div>
-                      <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                        <div className="ll-pv">{formatNumber(leg.total_leg_subtree_pv ?? leg.pv)}<small>PV</small></div>
-                        <div className="ll-rs">₹ {formatNumber(leg.total_leg_repurchase_amt ?? leg.repurchase_amt)}</div>
+                      <div style={{ textAlign: 'right', flexShrink: 0 }} title={`${formatNumber(legPv)} PV • ₹ ${formatNumber(legAmt)}`}>
+                        <div className="ll-pv">{formatCompactIndian(legPv, { compactFrom: 1e7 })}<small>PV</small></div>
+                        <div className="ll-rs">₹ {formatCompactIndian(legAmt, { compactFrom: 1e7 })}</div>
                       </div>
                     </button>
                   );
@@ -2159,7 +2282,7 @@ export default function LifelinesPage() {
                     className="ll-in"
                     value={builderSearch}
                     onChange={(e) => setBuilderSearch(e.target.value)}
-                    placeholder={`Search active builders in Leg ${currentLegMeta?.leg || 'A'} by name, ID, district...`}
+                    placeholder={`Search active builders in Leg ${currentLegMeta?.leg || 'A'} by name, ID, or district...`}
                   />
                 </div>
                 {builderLegTabs.length > 1 && (
@@ -2189,7 +2312,6 @@ export default function LifelinesPage() {
               </div>
             </div>
 
-            {/* Active Leg Banner */}
             {currentLegMeta && (
               <div className="ll-legbanner">
                 <div style={{ minWidth: 0 }}>
@@ -2201,7 +2323,7 @@ export default function LifelinesPage() {
                     <span className="ll-chip g">{formatNumber(currentLegBuilders.length)} Active Builders</span>
                   </div>
                   <div style={{ fontSize: 12, color: COLORS.mu, marginTop: 4 }}>
-                    Leg Volume: <strong style={{ color: '#0F1226' }}>{formatNumber(currentLegMeta.total_pv || 0)} PV</strong>
+                    Leg Volume: <strong style={{ color: '#0F1226' }}>{formatCompactIndian(currentLegMeta.total_pv || 0, { compactFrom: 1e7 })} PV</strong>
                     {' • '}
                     {isViewingPastMonth ? `History (${formatMonthKeyLabel(monthKey)})` : `Live (${formatMonthKeyLabel(monthKey)})`}
                   </div>
@@ -2214,7 +2336,6 @@ export default function LifelinesPage() {
               </div>
             )}
 
-            {/* Swipeable Builders Grid */}
             <div
               className="ll-swipearea"
               onTouchStart={onBuilderTouchStart}
@@ -2260,36 +2381,36 @@ export default function LifelinesPage() {
                               </div>
                             </div>
                           </div>
-                          <div className="ll-btotal">
+                          <div className="ll-btotal" title={`${formatNumber(totalBuilderPv)} PV`}>
                             <span className="lbl">Total PV</span>
-                            <span className="val">{formatNumber(totalBuilderPv)}</span>
+                            <span className="val">{formatCompactIndian(totalBuilderPv, { compactFrom: 1e7 })}</span>
                           </div>
                         </div>
 
                         <div className="ll-blegs">
-                          <div className="ll-bleg">
+                          <div className="ll-bleg" title={`${formatNumber(lA.pv || 0)} PV`}>
                             <div className="ltag">
                               <span>Leg {lA.leg || 'A'}</span>
                               <span style={{ color: COLORS.green, fontSize: 10 }}>{formatNumber(lA.active_members || 0)} active</span>
                             </div>
-                            <div className="lpv">{formatNumber(lA.pv || 0)} PV</div>
+                            <div className="lpv">{formatCompactIndian(lA.pv || 0, { compactFrom: 1e7 })} PV</div>
                             <div className="lsub">{formatNumber(lA.members || 0)} members</div>
                           </div>
-                          <div className="ll-bleg">
+                          <div className="ll-bleg" title={`${formatNumber(lB.pv || 0)} PV`}>
                             <div className="ltag">
                               <span>Leg {lB.leg || 'B'}</span>
                               <span style={{ color: COLORS.green, fontSize: 10 }}>{formatNumber(lB.active_members || 0)} active</span>
                             </div>
-                            <div className="lpv">{formatNumber(lB.pv || 0)} PV</div>
+                            <div className="lpv">{formatCompactIndian(lB.pv || 0, { compactFrom: 1e7 })} PV</div>
                             <div className="lsub">{formatNumber(lB.members || 0)} members</div>
                           </div>
                           {extraLegs.map((lg) => (
-                            <div key={lg.leg} className="ll-bleg">
+                            <div key={lg.leg} className="ll-bleg" title={`${formatNumber(lg.pv || 0)} PV`}>
                               <div className="ltag">
                                 <span>Leg {lg.leg}</span>
                                 <span style={{ color: COLORS.green, fontSize: 10 }}>{formatNumber(lg.active_members || 0)} active</span>
                               </div>
-                              <div className="lpv">{formatNumber(lg.pv || 0)} PV</div>
+                              <div className="lpv">{formatCompactIndian(lg.pv || 0, { compactFrom: 1e7 })} PV</div>
                               <div className="lsub">{formatNumber(lg.members || 0)} members</div>
                             </div>
                           ))}
@@ -2342,116 +2463,136 @@ export default function LifelinesPage() {
           </div>
         )}
 
-        {/* REPORTS */}
+        {/* REPORTS — Single Compact Swipeable Month Strip, Clean Leg PV/Amount Pills, Infinite Scroll */}
         {activeTab === 'assistant' && !showLoader && (
           <div className="ll-card ll-sec" style={{ marginTop: 0 }}>
-            <div className="ll-sechd">
+            <div className="ll-sechd" style={{ marginBottom: 10 }}>
               <div>
                 <h3>Team Performance Report</h3>
-                <p>Sirf wahi members jinhone is mahine kharidi ki hai. Pichla mahina dekhne ke liye swipe karo.</p>
+                <p>Members with purchases in the selected month. Swipe left or right to switch months.</p>
               </div>
-              <MonthYearPicker
-                selectedYear={selectedYear} setSelectedYear={setSelectedYear}
-                selectedMonth={selectedMonth} setSelectedMonth={setSelectedMonth}
-                years={years} compact
-              />
             </div>
 
-            {/* Month switcher */}
-            <div className="rp-months">
-              <button type="button" className="ll-btn ic" aria-label="Pichla mahina"
-                disabled={safeMonthIdx >= matrixMonths.length - 1} onClick={() => shiftReportMonth(1)}>
-                <ChevronLeft size={17} />
-              </button>
-              <div className="rp-mtrack" role="tablist" aria-label="Month">
-                {matrixMonths.map((m, i) => {
-                  const { label, tag } = splitMonth(m);
-                  return (
-                    <button key={m} type="button" role="tab" aria-selected={i === safeMonthIdx}
-                      className={`rp-mpill${i === safeMonthIdx ? ' on' : ''}`}
-                      onClick={() => { setReportMonthIdx(i); setMatrixPage(0); }}>
-                      <b>{label}</b>
-                      <small>{tag || (i === 0 ? 'Live' : 'Closed')}</small>
-                    </button>
-                  );
-                })}
-              </div>
-              <button type="button" className="ll-btn ic" aria-label="Agla mahina"
-                disabled={safeMonthIdx <= 0} onClick={() => shiftReportMonth(-1)}>
-                <ChevronRight size={17} />
-              </button>
+            {/* Compact Swipeable Month Strip (No duplicate top dropdown, no left/right arrows) */}
+            <div className="rp-mtrack" ref={reportMonthTrackRef} role="tablist" aria-label="Select month">
+              {reportMonthOptions.map((opt) => {
+                const isOn = opt.key === monthKey;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={isOn}
+                    className={`rp-mpill${isOn ? ' on' : ''}`}
+                    onClick={() => selectReportMonthOption(opt)}
+                  >
+                    <b>{opt.label}</b>
+                    <small>{opt.tag}</small>
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Leg selector */}
-            <div className="rp-legs" role="tablist" aria-label="Select leg">
+            {/* Clean Leg Selector (All, Leg A, Leg B, Leg C... with PV & ₹ Amount — 500 Cr+ Safe) */}
+            <div className="rp-legs" role="tablist" aria-label="Filter by leg">
               {legOptions.map((o) => (
-                <button key={o.leg} type="button" role="tab" aria-selected={selectedLegFilter === o.leg}
+                <button
+                  key={o.leg}
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedLegFilter === o.leg}
                   className={`rp-leg${selectedLegFilter === o.leg ? ' on' : ''}`}
-                  onClick={() => { setSelectedLegFilter(o.leg); setMatrixPage(0); }}>
-                  <span className="lname">{o.label}{o.name ? ` · ${o.name}` : ''}</span>
-                  <span className="cnt">{formatNumber(o.count)}</span>
+                  title={`${o.label} • ${formatNumber(o.pv)} PV • ₹ ${formatNumber(o.amt)} • ${formatNumber(o.count)} buyers`}
+                  onClick={() => setSelectedLegFilter(o.leg)}
+                >
+                  <div className="rp-leg-top">
+                    <span className="lname">{o.label}</span>
+                    <span className="cnt">{formatNumber(o.count)}</span>
+                  </div>
+                  <div className="rp-leg-metrics">
+                    <span className="lpv">{formatCompactIndian(o.pv)} PV</span>
+                    <span className="lamt">₹{formatCompactIndian(o.amt)}</span>
+                  </div>
                 </button>
               ))}
             </div>
 
             {/* Search */}
-            <input type="search" className="ll-in" value={reportInput}
-              onChange={(e) => setReportInput(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') setAssistantQuery(reportInput.trim()); }}
-              placeholder="Naam, ID ya mobile se search karo"
-              style={{ height: 44, marginBottom: 14 }} />
+            <div className="ll-bsearchwrap" style={{ marginBottom: 12 }}>
+              <Search size={15} />
+              <input
+                type="search"
+                className="ll-in"
+                value={reportInput}
+                onChange={(e) => setReportInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    const q = reportInput.trim();
+                    if (/(pv|terminated|inactive|greater|less|above|below|>|<|leg\s+[a-z])/i.test(q)) {
+                      setAssistantQuery(q);
+                    }
+                  }
+                }}
+                placeholder="Search by name, ID, mobile, or district"
+                style={{ height: 42 }}
+              />
+            </div>
 
-            {/* Summary */}
+            {/* Summary Strip (500 Cr+ Safe) */}
             <div className="rp-sum">
-              <div className="rp-sc dk">
-                <span className="k">Total PV ({splitMonth(matrixMonths[safeMonthIdx]).label})</span>
-                <span className="v">{formatNumber(reportTotals.pv)} PV</span>
+              <div className="rp-sc dk" title={`${formatNumber(reportTotals.pv)} PV`}>
+                <span className="k">Total PV ({formatMonthKeyLabel(monthKey)})</span>
+                <span className="v">{formatCompactIndian(reportTotals.pv, { compactFrom: 1e7 })} PV</span>
               </div>
               <div className="rp-sc">
-                <span className="k">Khareedne wale</span>
-                <span className="v">{formatNumber(filteredRows.length)}</span>
+                <span className="k">Active Buyers</span>
+                <span className="v">{formatNumber(reportTotals.buyers)}</span>
               </div>
-              <div className="rp-sc">
+              <div className="rp-sc" title={`₹ ${formatNumber(reportTotals.amt)}`}>
                 <span className="k">Total Purchase</span>
-                <span className="v">₹ {formatNumber(reportTotals.amt)}</span>
+                <span className="v">₹ {formatCompactIndian(reportTotals.amt, { compactFrom: 1e7 })}</span>
               </div>
             </div>
 
-            {/* Members (swipe area) */}
+            {/* Members List (Swipeable Month Switch + Lightweight Infinite Scroll) */}
             <div className="rp-list" onTouchStart={onReportTouchStart} onTouchEnd={onReportTouchEnd}>
               {loadingAssistant ? (
                 <div className="ll-empty">
                   <div className="spin" style={{ display: 'inline-block', width: 22, height: 22, border: `3px solid ${COLORS.green}`, borderTopColor: 'transparent', borderRadius: '50%' }} />
                   <div style={{ marginTop: 10 }}>Loading records...</div>
                 </div>
-              ) : pagedRows.length > 0 ? (
-                pagedRows.map((row, i) => (
-                  <ReportRow key={row.buyer_id} row={row} months={matrixMonths} activeIdx={safeMonthIdx}
-                    rank={matrixPage * MATRIX_PAGE + i + 1}
-                    onPickMonth={(idx) => setReportMonthIdx(idx)} />
-                ))
+              ) : visibleReportRows.length > 0 ? (
+                <>
+                  {visibleReportRows.map((row, i) => (
+                    <ReportRow
+                      key={row.buyer_id}
+                      row={row}
+                      pv={getRowSelectedPv(row, primaryMatrixMonth)}
+                      amt={getRowSelectedAmt(row, primaryMatrixMonth)}
+                      rank={i + 1}
+                      onOpen={openMemberDetails}
+                    />
+                  ))}
+                  {hasMoreReportRows && (
+                    <div ref={reportSentinelRef} className="rp-more-sentinel" aria-live="polite">
+                      <span className="spin rp-mini-spin" />
+                      <span>Showing {formatNumber(visibleReportRows.length)} of {formatNumber(filteredRows.length)} buyers...</span>
+                    </div>
+                  )}
+                  {!hasMoreReportRows && filteredRows.length > REPORT_BATCH && (
+                    <div className="rp-end-note">
+                      All {formatNumber(filteredRows.length)} buyers loaded
+                    </div>
+                  )}
+                </>
               ) : (
                 <div className="ll-empty">
-                  {crawlRunning ? 'Your group is still updating...' : 'Is mahine is leg me kisi ne khareedi nahi ki.'}
+                  {crawlRunning
+                    ? 'Your group is still updating...'
+                    : `No purchases recorded in ${selectedLegFilter === 'all' ? 'this month' : `Leg ${selectedLegFilter}`} for ${formatMonthKeyLabel(monthKey)}.`}
                 </div>
               )}
             </div>
-
-            {matrixMonths.length > 1 && (
-              <div className="rp-dots" aria-hidden="true">
-                {matrixMonths.map((m, i) => <i key={m} className={i === safeMonthIdx ? 'on' : ''} />)}
-              </div>
-            )}
-
-            {filteredRows.length > MATRIX_PAGE && (
-              <div className="ll-pager">
-                <span>{matrixPage * MATRIX_PAGE + 1}-{Math.min((matrixPage + 1) * MATRIX_PAGE, filteredRows.length)} of {formatNumber(filteredRows.length)}</span>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button type="button" className="ll-btn" disabled={matrixPage === 0} onClick={() => setMatrixPage((p) => p - 1)}>Previous</button>
-                  <button type="button" className="ll-btn" disabled={(matrixPage + 1) * MATRIX_PAGE >= filteredRows.length} onClick={() => setMatrixPage((p) => p + 1)}>Next</button>
-                </div>
-              </div>
-            )}
           </div>
         )}
       </div>
@@ -2618,7 +2759,7 @@ export default function LifelinesPage() {
                             target="_blank"
                             rel="noreferrer"
                             title="WhatsApp"
-                            href={`https://wa.me/${wa}?text=${encodeURIComponent(`Namaste ${p.name} ji! RCM team purchase update.`)}`}
+                            href={`https://wa.me/${wa}?text=${encodeURIComponent(`Hello ${p.name}, sharing your RCM team purchase update.`)}`}
                           >
                             <MessageCircle size={14} />
                           </a>
@@ -2695,9 +2836,9 @@ export default function LifelinesPage() {
                         <span style={{ fontSize: 11.5, fontWeight: 800, color: '#0369A1' }}>{lg.leg_type || `Leg ${lg.leg || String.fromCharCode(65 + idx)}`}</span>
                         <span style={{ fontSize: 11, color: COLORS.mu }}>{formatNumber(lg.members || 0)} members</span>
                       </div>
-                      <div style={{ fontSize: 14, fontWeight: 800, marginTop: 3 }}>{formatNumber(lg.pv || 0)} PV</div>
+                      <div style={{ fontSize: 14, fontWeight: 800, marginTop: 3 }}>{formatCompactIndian(lg.pv || 0, { compactFrom: 1e7 })} PV</div>
                       <div style={{ fontSize: 11, color: COLORS.mu, marginTop: 1 }}>
-                        {lg.head_name ? `${lg.head_name} • ` : ''}₹ {formatNumber(lg.repurchase_amt || 0)}
+                        {lg.head_name ? `${lg.head_name} • ` : ''}₹ {formatCompactIndian(lg.repurchase_amt || 0, { compactFrom: 1e7 })}
                       </div>
                     </div>
                   ))}
@@ -2782,7 +2923,7 @@ export default function LifelinesPage() {
               <div style={{ display: 'flex', gap: 10 }}>
                 <a className="ll-btn" style={{ flex: 1 }} href={`tel:+${memberPhone}`}><Phone size={16} />Call</a>
                 <a className="ll-btn p" style={{ flex: 1, background: COLORS.green, borderColor: COLORS.green }} target="_blank" rel="noreferrer"
-                  href={`https://wa.me/${memberPhone}?text=${encodeURIComponent(`Namaste ${selectedMember.name} ji! Connecting regarding your RCM business updates.`)}`}>
+                  href={`https://wa.me/${memberPhone}?text=${encodeURIComponent(`Hello ${selectedMember.name}, connecting regarding your RCM business updates.`)}`}>
                   <MessageCircle size={16} />WhatsApp
                 </a>
               </div>
@@ -2822,4 +2963,3 @@ function parseDateLooseClient(val) {
   const d = new Date(s);
   return Number.isNaN(d.getTime()) ? null : d;
 }
-
