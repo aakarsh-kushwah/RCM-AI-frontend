@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import socketService from '../../services/socketService';
 import * as lifelinesApi from '../../services/lifelinesApiClient';
+import './LifelinesPage.css';
 
 const {
   syncLifelines,
@@ -107,6 +108,12 @@ async function fetchActiveBuildersForMonth(buyerId, monthKey) {
   );
 }
 
+async function fetchActivePurchasersForMonth(buyerId, monthKey) {
+  return fetchLifelinesJson(
+    `/lifelines/active-purchasers/${encodeURIComponent(buyerId)}?monthKey=${encodeURIComponent(monthKey)}`
+  );
+}
+
 async function fetchChildrenForMonth(rootId, parentId, monthKey, isPastMonth) {
   if (!isPastMonth && typeof getTreeChildren === 'function') {
     return getTreeChildren(rootId, parentId);
@@ -166,6 +173,18 @@ const formatPersonLabel = (name, id) => {
   if (id) return `ID ${id}`;
   return '';
 };
+
+// ---- Report helpers ----
+const getRowPv = (row, m, i) => Number(row?.monthly_pv?.[m] ?? (i === 0 ? row?.current_month_pv || 0 : 0));
+const getRowAmt = (row, m, i) => Number(row?.monthly_purchase_amt?.[m] ?? (i === 0 ? row?.repurchase_amt || 0 : 0));
+const matchesLeg = (row, letter) =>
+  String(row?.leg_type || '').replace(/^leg\s*/i, '').trim().toUpperCase() === String(letter).toUpperCase();
+const splitMonth = (m) => {
+  const s = String(m || '');
+  const i = s.indexOf(' (');
+  return i === -1 ? { label: s, tag: '' } : { label: s.slice(0, i), tag: s.slice(i + 2).replace(')', '') };
+};
+
 // Strict Tree Color Rule: Red = Terminated, Green = Self PV > 0, Grey = Self PV 0
 const getRing = (n) => {
   if (Number(n?.status ?? 1) === 0) return { color: COLORS.red, label: 'Terminated', state: 'terminated' };
@@ -194,314 +213,6 @@ const makeLimiter = (max) => {
   return (fn) => new Promise((res, rej) => { queue.push({ fn, res, rej }); next(); });
 };
 const limitTreeCalls = makeLimiter(MAX_PARALLEL);
-
-// ---------------------------------------------------------------------------
-// Premium Responsive CSS (Mobile-First + Executive Luxury Aesthetics)
-// ---------------------------------------------------------------------------
-const CSS = `
-@import url('https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap');
-body{overscroll-behavior-y:contain}
-.ll{
-  --bg:#F5F3EE;--bd:#E7E2D6;--tx:#0F1226;--mu:#64748B;--pri:#11163B;--pri2:#232A6B;
-  --gr:#16A34A;--rd:#DC2626;--sl:#94A3B8;--line:#CBD5E1;--gold:#C9A24B;--gold2:#F5E2AA;
-  --fd:'Sora','Manrope',system-ui,sans-serif;
-  background:
-    radial-gradient(900px 440px at 0% -8%,rgba(255,237,194,.85) 0,transparent 62%),
-    radial-gradient(840px 420px at 100% 0,rgba(218,226,255,.8) 0,transparent 62%),
-    var(--bg);
-  color:var(--tx);min-height:100vh;padding:clamp(10px,2vw,22px);
-  padding-bottom:max(24px,env(safe-area-inset-bottom));
-  font-family:'Manrope',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
-  -webkit-tap-highlight-color:transparent;overflow-x:clip
-}
-.ll,.ll *{box-sizing:border-box;min-width:0}.ll button,.ll select,.ll input{font-family:inherit}
-.ll-wrap{max-width:1280px;margin:0 auto}
-.ll-card{background:#fff;border:1px solid var(--bd);border-radius:20px;box-shadow:0 2px 6px rgba(15,23,42,.04),0 18px 34px -26px rgba(17,22,59,.35)}
-
-/* Header */
-.ll-head{
-  position:relative;overflow:hidden;padding:clamp(14px,2.4vw,22px);
-  display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;
-  margin-bottom:14px;color:#fff;border:0;
-  background:radial-gradient(480px 210px at 100% 0,rgba(201,162,75,.38),transparent 62%),linear-gradient(135deg,#090D24,#192052 58%,#2C2566)
-}
-.ll-head::after{content:"";position:absolute;left:10%;right:10%;top:0;height:2px;background:linear-gradient(90deg,transparent,var(--gold),transparent)}
-.ll-who{display:flex;align-items:center;gap:13px;flex:1 1 320px}
-.ll-eyebrow{display:flex;align-items:center;gap:7px;font-size:11.5px;font-weight:700;color:var(--gold2);letter-spacing:.03em;text-transform:uppercase}
-.ll-live{width:8px;height:8px;border-radius:50%;background:#34D399;animation:llPulse 1.2s infinite;flex:none}
-.ll-h1{font-family:var(--fd);font-size:clamp(18px,2.3vw,23px);font-weight:600;margin:3px 0 0;letter-spacing:-.015em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ll-sub{margin-top:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px;color:rgba(255,255,255,.8)}
-.ll-chip{display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:700;background:#F1F5F9;color:var(--mu);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
-.ll-chip.g{background:#DCFCE7;color:#15803D}.ll-chip.r{background:#FEE2E2;color:#B91C1C}.ll-chip.t{background:#E0F2FE;color:#0369A1}.ll-chip.gold{background:#FEF3C7;color:#92400E}
-.ll-head .ll-chip{background:rgba(255,255,255,.11);color:#fff;border:1px solid rgba(255,255,255,.18)}
-.ll-head .ll-chip.pin{background:linear-gradient(135deg,#F7E7B4,#D9B45A);color:#3B2A00;border:0}
-.ll-head .ll-chip.ok{background:rgba(52,211,153,.18);color:#A7F3D0;border-color:rgba(52,211,153,.4)}
-.ll-acts{display:flex;gap:8px;flex-wrap:wrap}
-
-/* Buttons */
-.ll-btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:40px;padding:0 14px;border-radius:12px;border:1px solid var(--bd);background:#fff;color:var(--tx);font-weight:700;font-size:13px;cursor:pointer;text-decoration:none;transition:background .15s,border-color .15s,transform .1s,box-shadow .15s;white-space:nowrap}
-.ll-btn:hover{background:#F8FAFC;border-color:#D6D0C2}.ll-btn:active{transform:scale(.97)}.ll-btn:disabled{opacity:.45;cursor:not-allowed}
-.ll-btn.p{background:linear-gradient(135deg,#11163B,#252D6E);color:#fff;border-color:transparent;box-shadow:0 8px 18px -12px rgba(17,22,59,.85)}
-.ll-btn.p:hover{filter:brightness(1.08)}
-.ll-btn.gold{background:linear-gradient(135deg,#F7E7B4,#D9B45A);color:#3B2A00;border:0;box-shadow:0 10px 20px -12px rgba(201,162,75,.95)}
-.ll-btn.gold:hover{filter:brightness(1.05)}
-.ll-btn.d{color:#FCA5A5;border-color:rgba(252,165,165,.35);background:rgba(255,255,255,.07)}.ll-btn.d:hover{background:rgba(255,255,255,.14)}
-.ll-btn.ic{width:40px;padding:0;flex:none}
-.ll-btn:focus-visible,.ll-tab:focus-visible,.ll-node:focus-visible,.ll-legpill:focus-visible{outline:2px solid #6366F1;outline-offset:2px}
-
-/* Sticky Navigation Tabs */
-.ll-tabs{position:sticky;top:8px;z-index:25;display:grid;grid-template-columns:repeat(4,1fr);gap:6px;padding:6px;margin-bottom:14px;backdrop-filter:blur(12px);background:rgba(255,255,255,.92);border-radius:18px}
-.ll-tab{height:44px;padding:0 10px;border:0;border-radius:13px;background:transparent;color:var(--mu);font-weight:700;font-size:13px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;transition:background .15s,color .15s}
-.ll-tab:hover:not(.on){background:#F4F2EC;color:var(--tx)}
-.ll-tab span{overflow:hidden;text-overflow:ellipsis}
-.ll-tab.on{background:linear-gradient(135deg,#0B0E26,#2B2461);color:var(--gold2);box-shadow:0 8px 18px -12px rgba(11,14,38,.9)}
-
-/* Banners */
-.ll-note2{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:10px 14px;margin-bottom:14px;border-radius:15px;background:#FFF9E8;border:1px solid #F2DFAB;color:#6B5200;font-size:13px;line-height:1.45}
-.ll-histbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;margin-bottom:14px;border-radius:15px;background:linear-gradient(135deg,#EEF2FF,#E0E7FF);border:1px solid #C7D2FE;color:#1E1B4B;font-size:13px;font-weight:700}
-
-/* Overview Stats */
-.ll-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
-.ll-stat{position:relative;overflow:hidden;padding:16px;display:flex;flex-direction:column;gap:4px;transition:transform .15s,box-shadow .15s}
-.ll-stat:hover{transform:translateY(-2px);box-shadow:0 16px 32px -24px rgba(17,22,59,.45)}
-.ll-stat::before{content:"";position:absolute;left:16px;right:16px;top:0;height:3px;border-radius:0 0 4px 4px;background:linear-gradient(90deg,var(--gold),transparent)}
-.ll-stat .ico{width:38px;height:38px;border-radius:12px;background:#F4F1E8;display:grid;place-items:center;color:#8A6A1F;margin-bottom:4px;flex:none}
-.ll-stat .l{font-size:12.5px;color:var(--mu);font-weight:700}
-.ll-stat .v{font-family:var(--fd);font-size:clamp(21px,2.2vw,29px);font-weight:600;letter-spacing:-.02em;line-height:1.15;overflow-wrap:anywhere}
-.ll-stat .v small{font-family:'Manrope',sans-serif;font-size:12px;font-weight:800;color:var(--mu);margin-left:4px;letter-spacing:0}
-.ll-stat .n{font-size:12px;color:var(--mu);line-height:1.45}
-.ll-stat .rs{margin-top:auto;padding-top:10px;border-top:1px dashed var(--bd);font-size:12px;font-weight:700;color:var(--mu);overflow-wrap:anywhere}
-.ll-stat .split-row{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:auto;padding-top:10px;border-top:1px dashed var(--bd);font-size:11.5px;font-weight:800}
-.ll-stat.dk{background:radial-gradient(300px 160px at 100% 0,rgba(201,162,75,.38),transparent 70%),linear-gradient(145deg,#0B0E26,#262A5E);color:#fff;border:0}
-.ll-stat.dk .ico{background:rgba(255,255,255,.11);color:var(--gold2)}.ll-stat.dk .l,.ll-stat.dk .n,.ll-stat.dk .v small,.ll-stat.dk .rs{color:rgba(255,255,255,.78)}.ll-stat.dk .rs{border-color:rgba(255,255,255,.2)}
-
-/* Sections & Direct Legs */
-.ll-sec{padding:clamp(14px,2.2vw,20px);margin-top:14px}
-.ll-sec h3{margin:0;font-family:var(--fd);font-size:17px;font-weight:600}.ll-sec p{margin:4px 0 0;color:var(--mu);font-size:13px;line-height:1.45}
-.ll-sechd{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
-.ll-hb{display:flex;height:14px;border-radius:99px;overflow:hidden;background:#E5E7EB}.ll-hb i{display:block;height:100%;transition:width .6s ease}
-.ll-lg{display:flex;gap:14px;flex-wrap:wrap;margin-top:12px;font-size:12px;font-weight:700;color:var(--mu)}
-.ll-lg b{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
-.ll-legs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px}
-.ll-leg{border:1px solid var(--bd);border-radius:16px;padding:14px;display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;cursor:pointer;background:#fff;text-align:left;width:100%;transition:box-shadow .15s,border-color .15s,transform .15s}
-.ll-leg:hover{border-color:var(--gold);transform:translateY(-1px);box-shadow:0 12px 24px -18px rgba(201,162,75,.95)}
-.ll-pv{font-family:var(--fd);font-size:17px;font-weight:600;color:var(--pri);overflow-wrap:anywhere}.ll-pv small{font-family:'Manrope',sans-serif;font-size:11px;font-weight:800;color:var(--mu);margin-left:3px}
-.ll-rs{font-size:11.5px;color:var(--mu);font-weight:600;margin-top:2px;overflow-wrap:anywhere}
-.ll-empty{padding:26px 16px;text-align:center;color:var(--mu);font-size:14px}
-.ll-av{border-radius:50%;background:#F1F5F9;display:flex;align-items:center;justify-content:center;overflow:hidden;flex:none;font-weight:800}
-.ll-av img{width:100%;height:100%;object-fit:cover}
-.ll-chips{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
-.ll-fchip{border:1px solid var(--bd);background:#fff;border-radius:999px;padding:7px 13px;font-size:12.5px;font-weight:700;cursor:pointer;color:var(--tx);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:all .15s}
-.ll-fchip:hover:not(.on){background:#FAF8F3}
-.ll-fchip.on{background:var(--pri);color:var(--gold2);border-color:var(--pri)}
-
-/* Active Builders — Clean Compact Workspace */
-.ll-bbar{display:flex;flex-direction:column;gap:10px;margin-bottom:14px}
-.ll-btop{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-.ll-legpills{display:flex;align-items:center;gap:7px;overflow-x:auto;padding:2px 0;scrollbar-width:none;flex:1 1 200px}.ll-legpills::-webkit-scrollbar{display:none}
-.ll-legpill{display:inline-flex;align-items:center;gap:6px;height:40px;padding:0 15px;border-radius:13px;border:1.5px solid var(--bd);background:#FAF8F3;color:var(--tx);font-family:var(--fd);font-size:14px;font-weight:700;cursor:pointer;flex:none;transition:all .18s}
-.ll-legpill:hover:not(.on){border-color:var(--gold);background:#fff}
-.ll-legpill .cnt{font-family:'Manrope',sans-serif;font-size:11px;font-weight:800;padding:2px 7px;border-radius:999px;background:#E2E8F0;color:#475569}
-.ll-legpill.on{background:linear-gradient(135deg,#0B0E26,#2B2461);color:var(--gold2);border-color:#1B2050;box-shadow:0 10px 20px -12px rgba(11,14,38,.9)}
-.ll-legpill.on .cnt{background:rgba(245,226,170,.22);color:var(--gold2)}
-.ll-bsearchrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.ll-bsearchwrap{position:relative;flex:1 1 220px}
-.ll-bsearchwrap svg{position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--mu);pointer-events:none}
-.ll-bsearchwrap .ll-in{padding-left:38px;height:42px;border-radius:13px}
-.ll-legbanner{
-  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
-  padding:12px 14px;border-radius:16px;
-  background:linear-gradient(135deg,#FAF8F2,#F4EFE2);border:1px solid #E5DEC8;margin-bottom:14px
-}
-.ll-swipearea{touch-action:pan-y;min-height:240px}
-.ll-builders{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr));gap:13px}
-.ll-bcard{
-  position:relative;border:1px solid var(--bd);border-radius:18px;padding:15px;background:#fff;
-  display:flex;flex-direction:column;gap:11px;
-  box-shadow:0 2px 6px rgba(15,23,42,.03),0 12px 24px -20px rgba(17,22,59,.4);
-  transition:transform .16s,border-color .16s,box-shadow .16s
-}
-.ll-bcard:hover{transform:translateY(-2px);border-color:#D8C58E;box-shadow:0 18px 30px -22px rgba(17,22,59,.45)}
-.ll-bcard-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
-.ll-btotal{text-align:right;flex-shrink:0;background:linear-gradient(135deg,#0B0E26,#252C68);color:var(--gold2);padding:5px 10px;border-radius:11px}
-.ll-btotal .lbl{font-size:9.5px;font-weight:700;opacity:.82;letter-spacing:.04em;text-transform:uppercase;display:block}
-.ll-btotal .val{font-family:var(--fd);font-size:13.5px;font-weight:600;white-space:nowrap}
-.ll-blegs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.ll-bleg{background:#FAF8F3;border:1px solid var(--bd);border-radius:13px;padding:9px 11px;display:flex;flex-direction:column;gap:2px}
-.ll-bleg .ltag{font-size:11px;font-weight:800;color:#0369A1;display:flex;justify-content:space-between;align-items:center}
-.ll-bleg .lpv{font-family:var(--fd);font-size:15px;font-weight:600;color:#0F1226;overflow-wrap:anywhere}
-.ll-bleg .lsub{font-size:11px;color:var(--mu);font-weight:600}
-.ll-bcard-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:9px;border-top:1px dashed var(--bd)}
-.ll-swipedots{display:flex;justify-content:center;gap:6px;margin-top:14px}
-.ll-swipedots i{width:7px;height:7px;border-radius:99px;background:#CBD5E1;transition:all .2s;display:block}
-.ll-swipedots i.on{width:22px;background:var(--pri)}
-
-/* Reports Table */
-.ll-tw{overflow:auto;border:1px solid var(--bd);border-radius:16px;max-height:70vh;background:#fff;-webkit-overflow-scrolling:touch}
-.ll-tbl{width:100%;border-collapse:separate;border-spacing:0;font-size:13px;white-space:nowrap}
-.ll-tbl th{position:sticky;top:0;background:#FAF8F3;color:var(--mu);text-align:left;padding:11px 12px;font-weight:700;z-index:2;border-bottom:1px solid var(--bd)}
-.ll-tbl td{padding:11px 12px;background:#fff;border-bottom:1px solid #F1EEE6}
-.ll-tbl tr:nth-child(even) td{background:#FCFBF8}
-.ll-tbl .sl{position:sticky;left:0;z-index:1;min-width:170px;max-width:240px;box-shadow:2px 0 6px rgba(15,23,42,.05)}.ll-tbl th.sl{z-index:3}
-.ll-tbl .sr{position:sticky;right:0;z-index:1;box-shadow:-2px 0 6px rgba(15,23,42,.05)}.ll-tbl th.sr{z-index:3}
-.ll-tbl .num{text-align:right}
-.ll-round{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;text-decoration:none;background:#F1F2F6;color:var(--gr);flex:none}
-.ll-round.wa{background:var(--gr);color:#fff}.ll-round.off{opacity:.35;color:var(--mu)}
-.ll-pager{display:flex;justify-content:space-between;align-items:center;margin-top:12px;font-size:13px;color:var(--mu);gap:10px;flex-wrap:wrap}
-
-/* Drawer & Inputs */
-.ll-ov{position:fixed;inset:0;background:rgba(15,23,42,.52);backdrop-filter:blur(2px);z-index:100;display:flex;justify-content:flex-end}
-.ll-dr{width:min(490px,100%);background:#fff;height:100%;padding:20px;overflow-y:auto;-webkit-overflow-scrolling:touch;box-shadow:-12px 0 36px rgba(15,23,42,.22)}
-.ll-in{width:100%;height:44px;border:1px solid var(--bd);border-radius:12px;padding:0 12px;font-size:14px;background:#fff;color:var(--tx);outline:none;transition:border-color .15s,box-shadow .15s}
-.ll-in:focus{border-color:#6366F1;box-shadow:0 0 0 3px rgba(99,102,241,.15)}
-.ll-grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-.ll-kv{background:#FAF8F3;border:1px solid var(--bd);border-radius:12px;padding:10px 12px}
-.ll-kv.full{grid-column:1 / -1}
-.ll-kv .k{font-size:11px;color:var(--mu);font-weight:600}.ll-kv .v{font-size:13.5px;font-weight:800;margin-top:3px;overflow-wrap:anywhere}
-.ll-jbox{margin-top:14px;border:1px solid var(--bd);border-radius:14px;padding:12px;background:#FAF8F3}
-.ll-jlist{margin-top:10px;max-height:240px;overflow-y:auto;display:flex;flex-direction:column;gap:7px}
-.ll-jitem{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 11px;border-radius:10px;background:#fff;border:1px solid var(--bd);cursor:pointer;text-align:left;width:100%}
-.ll-jitem:hover{border-color:var(--gold)}
-
-/* Alerts, Sync Pill & Modals */
-.ll-pill{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;background:#fff;border:1.5px solid var(--bd);border-radius:16px;padding:12px 18px;z-index:90;box-shadow:0 12px 32px rgba(15,23,42,.18);display:flex;gap:12px;align-items:center;max-width:92vw}
-.ll-dot{width:10px;height:10px;border-radius:50%;flex:none}
-.ll-toast{background:#FEF2F2;border:1px solid #FECACA;color:#B91C1C;border-radius:12px;padding:10px 14px;margin-bottom:14px;font-size:13px;display:flex;justify-content:space-between;align-items:center;gap:10px}
-.ll-toast.ok{background:#ECFDF5;border-color:#A7F3D0;color:#065F46}
-.ll-livebar{background:#ECFDF5;border:1px solid #A7F3D0;color:#065F46;border-radius:12px;padding:9px 14px;margin-bottom:14px;font-size:12.5px;font-weight:700;display:flex;align-items:center;gap:8px}
-.ll-modal-ov{position:fixed;inset:0;background:rgba(15,23,42,.62);backdrop-filter:blur(3px);z-index:130;display:flex;align-items:center;justify-content:center;padding:16px}
-.ll-modal-card{width:min(450px,100%);background:#fff;border:1px solid var(--bd);border-radius:24px;padding:24px;box-shadow:0 28px 60px rgba(15,23,42,.35)}
-.ll-modal-badge{width:48px;height:48px;border-radius:15px;background:#FEF3C7;color:#92400E;display:grid;place-items:center;margin-bottom:14px}
-
-/* Pull to refresh & Loaders */
-.ll-ptr{position:fixed;left:50%;top:0;z-index:120;width:42px;height:42px;border-radius:50%;background:#fff;border:1px solid var(--gold);display:grid;place-items:center;color:#8A6A1F;box-shadow:0 10px 24px -8px rgba(18,22,58,.4);pointer-events:none}
-.spin{animation:llSpin .8s linear infinite}
-.ll-ld{display:flex;flex-direction:column;align-items:center;text-align:center;padding:38px 16px 20px}
-.ll-ld.full{flex:1;justify-content:flex-start;padding-top:12vh;background:var(--bg);overflow:auto}
-.ll-orb{position:relative;width:88px;height:88px;border-radius:50%;display:grid;place-items:center;color:#3B2A00;background:linear-gradient(135deg,#F7E7B4,#D9B45A);box-shadow:0 18px 36px -16px rgba(201,162,75,.9)}
-.ll-orb span{position:absolute;inset:-10px;border-radius:50%;border:2px solid rgba(201,162,75,.5);animation:llRing 1.8s ease-out infinite}
-.ll-orb span+span{animation-delay:.9s}
-.ll-ldt{margin-top:20px;font-family:var(--fd);font-size:17px;font-weight:600}
-.ll-ldb{width:min(280px,80vw);height:5px;border-radius:9px;background:#E5E1D6;margin-top:14px;overflow:hidden}
-.ll-ldb i{display:block;height:100%;border-radius:9px;background:linear-gradient(90deg,var(--gold),#F3DFA2);animation:llBar 1.8s ease-out forwards}
-.ll-lds{margin-top:10px;font-size:12.5px;color:var(--mu)}
-.ll-skel{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;width:100%;max-width:1000px;margin-top:26px}
-.ll-sk{height:112px;border-radius:18px;background:linear-gradient(100deg,#EFEBE0 30%,#FAF8F3 50%,#EFEBE0 70%);background-size:200% 100%;animation:llShim 1.4s linear infinite}
-
-/* Fullscreen Tree View — Strict Red / Green / Grey Box Colors */
-.ll-tree{--slot:106px;--upw:184px;position:fixed;inset:0;z-index:50;background:#FAF9F6;display:flex;flex-direction:column;color:var(--tx)}
-.ll-tbar{display:flex;align-items:center;gap:8px;padding:8px 10px;background:#fff;border-bottom:1px solid var(--bd);position:relative;flex-wrap:wrap}
-.ll-tbar h2{margin:0;font-family:var(--fd);font-size:15px;font-weight:600;flex:0 1 auto;min-width:70px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ll-tmonth{display:flex;align-items:center;gap:6px;flex:none}
-.ll-tlegend{display:flex;align-items:center;gap:10px;font-size:11px;font-weight:700;color:var(--mu);padding:6px 12px;background:#fff;border-bottom:1px solid #EFECE4;flex-wrap:wrap}
-.ll-tlegend span{display:inline-flex;align-items:center;gap:5px}
-.ll-tlegend i{width:9px;height:9px;border-radius:50%;display:inline-block}
-.ll-sbox{position:relative;flex:1 1 180px;max-width:300px;margin-left:auto}
-.ll-sbox .ll-in{height:36px;padding-left:34px;font-size:13px}
-.ll-sbox svg{position:absolute;left:11px;top:10px;color:var(--mu)}
-.ll-sres{position:absolute;top:calc(100% + 6px);right:0;width:min(380px,94vw);background:#fff;border:1px solid var(--bd);border-radius:14px;box-shadow:0 14px 34px rgba(15,23,42,.18);max-height:360px;overflow-y:auto;z-index:30}
-.ll-sres div.it{padding:10px 12px;cursor:pointer;border-bottom:1px solid #F1F5F9}.ll-sres div.it:hover{background:#F8FAFC}
-.ll-crumbbar{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--bd);background:#FAF8F3;overflow-x:auto}
-.ll-crumbs{display:flex;gap:5px;align-items:center;overflow-x:auto;flex:1;scrollbar-width:none;min-width:0}.ll-crumbs::-webkit-scrollbar{display:none}
-.ll-crumb{flex:none;border:1px solid var(--bd);background:#fff;border-radius:999px;padding:5px 10px;font-size:11.5px;font-weight:700;cursor:pointer;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--tx)}
-.ll-crumb.on{background:var(--pri);color:var(--gold2);border-color:var(--pri)}.ll-crumb.fw{opacity:.45;border-style:dashed}
-.ll-sep{color:var(--sl);flex:none;font-size:12px}
-.ll-stage{flex:1;overflow:auto;padding:14px 56px 92px 12px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
-.ll-inner{width:max-content;margin:0 auto;display:flex;flex-direction:column;align-items:center}.ll-inner.left{margin:0;align-items:flex-start}
-.ll-inner.grow .ll-row{transform-origin:50% 0;animation:llGrow .18s ease-out}.ll-inner.shrink{transform-origin:50% 0;animation:llShrink .18s ease-out}
-.ll-up{width:max-content;min-width:var(--upw);max-width:240px;display:flex;flex-direction:column;align-items:center}
-.ll-vline{width:0;height:var(--h,18px);border-left:2px dashed var(--line)}
-.ll-apill{min-width:var(--upw);max-width:220px;min-height:34px;display:flex;align-items:center;gap:6px;border:2px solid var(--fc,#94A3B8);border-radius:11px;padding:4px 8px;background:#fff;cursor:pointer;font-size:11px;font-weight:800;text-align:left}
-.ll-apill.t{background:#FEF2F2}.ll-apill.g{background:#F0FDF4}.ll-apill.z{background:#F1F5F9}
-.ll-apill span.n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ll-fcard{min-width:var(--upw);max-width:236px;border:2px solid var(--fc,#94A3B8);border-radius:15px;padding:10px 9px;display:flex;flex-direction:column;align-items:center;background:#fff;box-shadow:0 8px 20px -10px rgba(15,23,42,.22);position:relative;text-align:center}
-.ll-fcard.t{background:#FEF2F2}.ll-fcard.g{background:#F0FDF4}.ll-fcard.z{background:#F1F5F9}
-.ll-fcard .nm{font-size:12.5px;font-weight:800;max-width:100%;overflow-wrap:anywhere;line-height:1.25;margin-top:5px}
-.ll-fcard .id{font-size:10px;color:var(--mu);margin-top:2px;overflow-wrap:anywhere;line-height:1.25}
-.ll-fcard .inf{position:absolute;top:6px;right:6px;width:23px;height:23px;border-radius:50%;border:0;background:rgba(255,255,255,.9);color:var(--mu);display:grid;place-items:center;cursor:pointer;padding:0;box-shadow:0 1px 4px rgba(15,23,42,.12)}
-.ll-row{display:flex;align-items:flex-start;position:relative}
-.ll-spine{position:absolute;top:0;height:0;border-top:2px dashed var(--line)}
-.ll-col{--stub:20px;position:relative;display:flex;flex-direction:column;align-items:center;padding:var(--stub) 5px 0}
-.ll-st{position:absolute;top:0;left:50%;height:var(--stub);border-left:2px dashed var(--line)}
-.ll-hl{position:absolute;top:0;left:0;right:0;border-top:2px dashed var(--line)}.ll-hl.f{left:50%}.ll-hl.l{right:50%}
-.ll-node{width:calc(var(--slot) - 8px);min-height:92px;border:2px solid var(--fc,#94A3B8);border-radius:13px;padding:7px 5px;background:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;cursor:pointer;position:relative;z-index:1;text-align:center;transition:transform .12s,box-shadow .12s;box-shadow:0 4px 10px -8px rgba(15,23,42,.35)}
-.ll-node:hover{transform:translateY(-1px)}.ll-node:active{transform:scale(.95)}
-.ll-node.t{background:#FEF2F2}.ll-node.g{background:#F0FDF4}.ll-node.z{background:#F1F5F9}
-.ll-node .nm{font-size:10px;font-weight:800;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.2;margin-top:2px}
-.ll-node .id{font-size:8.5px;color:var(--mu);line-height:1.15;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ll-tag{margin-top:2px;font-size:8.5px;font-weight:800;padding:2px 6px;border-radius:999px;background:#E2E8F0;color:#475569;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.15}
-.ll-tag.g{background:#DCFCE7;color:#15803D}.ll-tag.r{background:#FEE2E2;color:#B91C1C}
-.ll-kidhint{font-size:8.5px;color:#0369A1;font-weight:800;margin-top:1px;line-height:1.15;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ll-more{min-width:36px;height:34px;padding:0 8px;border-radius:17px;border:1.5px dashed #94A3B8;background:#fff;color:var(--mu);font-size:11px;font-weight:800;cursor:pointer;position:relative;z-index:1}
-.ll-rail{position:fixed;right:2px;top:50%;transform:translateY(-50%);height:min(60vh,400px);width:50px;z-index:60;touch-action:none;cursor:ns-resize;user-select:none}
-.ll-rtrack{position:absolute;left:24px;top:16px;bottom:16px;width:4px;border-radius:4px;background:#E2E8F0}
-.ll-rfill{position:absolute;left:0;top:0;width:100%;border-radius:4px;background:var(--pri)}
-.ll-tick{position:absolute;left:-3px;width:10px;height:10px;border-radius:50%;background:#fff;border:2px solid #CBD5E1;transform:translateY(-50%)}.ll-tick.on{border-color:var(--pri)}
-.ll-thumb{position:absolute;left:-11px;width:26px;height:26px;border-radius:50%;background:var(--pri);border:3px solid #fff;box-shadow:0 2px 10px rgba(15,23,42,.4);transform:translateY(-50%)}.ll-thumb.s{transition:top .15s}
-.ll-bubble{position:absolute;right:30px;transform:translateY(-50%);background:var(--pri);color:#fff;font-size:12px;font-weight:700;padding:6px 10px;border-radius:10px;white-space:nowrap;max-width:60vw;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
-
-@keyframes llGrow{from{opacity:0;transform:scaleY(.55) translateY(-6px)}to{opacity:1;transform:none}}
-@keyframes llShrink{from{opacity:.25;transform:scale(1.07)}to{opacity:1;transform:none}}
-@keyframes llSpin{to{transform:rotate(360deg)}}
-@keyframes llPulse{0%,100%{opacity:1}50%{opacity:.35}}
-@keyframes llRing{from{transform:scale(.85);opacity:.9}to{transform:scale(1.5);opacity:0}}
-@keyframes llBar{from{width:6%}to{width:96%}}
-@keyframes llShim{to{background-position:-200% 0}}
-
-@media (min-width:761px){.ll-tree{--slot:128px;--upw:198px}}
-@media (max-width:1024px){
-  .ll-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
-}
-@media (max-width:760px){
-  .ll{padding:10px}
-  .ll-tabs{grid-template-columns:repeat(2,1fr);top:4px;gap:5px;padding:5px}
-  .ll-head{padding:14px;border-radius:18px}
-  .ll-h1{font-size:18px;white-space:normal}
-  .ll-acts{width:100%}.ll-acts .ll-btn{flex:1}
-  .ll-tab{font-size:12px;height:40px}
-  .ll-stats{grid-template-columns:1fr 1fr;gap:10px}
-  .ll-stat{padding:12px}.ll-stat .v{font-size:20px}
-  .ll-stat.dk{grid-column:1 / -1}
-  .ll-sec{padding:13px;border-radius:18px}
-  .ll-bcard{padding:13px}
-  .ll-tbar{gap:6px;padding:7px 8px}
-  .ll-sbox{order:4;flex:1 1 100%;max-width:100%;margin-left:0}
-  .ll-ov{align-items:flex-end}.ll-dr{width:100%;height:auto;max-height:90vh;border-radius:22px 22px 0 0}
-}
-@media (max-width:440px){
-  .ll-stats{grid-template-columns:1fr}
-  .ll-grid2{grid-template-columns:1fr}
-  .ll-bcard-head{flex-direction:column;align-items:stretch}
-  .ll-btotal{text-align:left;display:flex;justify-content:space-between;align-items:center}
-}
-@media (prefers-reduced-motion:reduce){.ll *,.lc *{animation-duration:.01ms!important;animation-iteration-count:1!important;transition:none!important}}
-
-/* ================= LOGIN ================= */
-.lc{--ink:#151a3a;--ink2:#4a5174;--ink3:#6b7296;--line:rgba(120,130,190,.24);--gold:#C9A24B;
-  position:fixed;inset:0;z-index:110;overflow-y:auto;display:flex;align-items:center;justify-content:center;padding:16px;color:var(--ink);font-family:'Manrope',system-ui,sans-serif;
-  background:radial-gradient(800px 500px at 0% 0%,#1B2050 0,transparent 70%),radial-gradient(700px 500px at 100% 100%,rgba(201,162,75,.3) 0,transparent 65%),#0B0E26}
-.lc,.lc *{box-sizing:border-box}.lc button,.lc input{font-family:inherit}
-.lc-x{position:absolute;top:max(14px,env(safe-area-inset-top));right:14px;width:42px;height:42px;border-radius:50%;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08);color:#fff;display:grid;place-items:center;cursor:pointer}
-.lc-card{position:relative;width:min(460px,100%);padding:clamp(20px,4vw,36px);border-radius:28px;background:#fff;box-shadow:0 40px 80px -30px rgba(0,0,0,.7)}
-.lc-card::before{content:"";position:absolute;top:0;left:14%;right:14%;height:3px;border-radius:0 0 4px 4px;background:linear-gradient(90deg,transparent,var(--gold),transparent)}
-.lc-emblem{width:54px;height:54px;border-radius:18px;display:grid;place-items:center;color:#3B2A00;margin-bottom:16px;background:linear-gradient(135deg,#F7E7B4,#D9B45A);box-shadow:0 14px 26px -12px rgba(201,162,75,.9)}
-.lc-card h2{margin:0;font-family:'Sora','Manrope',sans-serif;font-size:22px;font-weight:600;letter-spacing:-.02em}
-.lc-card .tag{margin:8px 0 20px;font-size:14px;line-height:1.55;color:var(--ink3)}
-.lc-field{margin-bottom:14px}.lc-field label{display:block;margin-bottom:7px;font-size:13px;font-weight:700;color:var(--ink2)}
-.lc-inw{position:relative}.lc-inw>svg.lead{position:absolute;left:15px;top:50%;transform:translateY(-50%);color:var(--ink3);pointer-events:none}
-.lc-input{width:100%;height:52px;border-radius:16px;border:1.5px solid var(--line);background:#f8f9fe;color:var(--ink);font-size:15.5px;font-weight:600;padding:0 48px 0 46px;outline:none}
-.lc-input:focus{border-color:#4f6bff;background:#fff;box-shadow:0 0 0 4px rgba(79,107,255,.16)}
-.lc-eye{position:absolute;right:7px;top:50%;transform:translateY(-50%);width:40px;height:40px;border:0;border-radius:12px;background:transparent;color:var(--ink3);display:grid;place-items:center;cursor:pointer}
-.lc-error{margin:2px 0 14px;padding:12px 14px;border-radius:14px;font-size:13px;font-weight:600;color:#a3203f;background:#fff6f8;border:1px solid #ffd0da}
-.lc-cta{width:100%;height:54px;border:0;border-radius:999px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px;font-size:15.5px;font-weight:700;color:#fff;margin-top:8px;background:linear-gradient(135deg,#12163A,#2B2461);box-shadow:0 16px 28px -14px rgba(18,22,58,.95)}
-.lc-cta:disabled{opacity:.7;cursor:progress}
-.lc-spin{width:18px;height:18px;border-radius:50%;border:3px solid rgba(255,255,255,.35);border-top-color:#fff;animation:llSpin .8s linear infinite}
-.lc-trust{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:20px}
-.lc-trust div{display:flex;flex-direction:column;align-items:center;gap:5px;padding:10px 6px;border-radius:14px;text-align:center;font-size:11.5px;font-weight:700;line-height:1.3;color:var(--ink2);background:#FAF6EA;border:1px solid #EEE3C2}
-.lc-trust svg{color:#8A6A1F}
-.lc-note{margin-top:14px;text-align:center;font-size:12px;line-height:1.5;color:var(--ink3)}
-.lc :focus-visible{outline:3px solid rgba(201,162,75,.7);outline-offset:3px}
-`;
 
 // ---------------------------------------------------------------------------
 // Small shared components
@@ -1033,41 +744,42 @@ function TreeScreen({
 }
 
 // ---------------------------------------------------------------------------
-// Report row
+// Report row (Card-based + Monthly History Switcher)
 // ---------------------------------------------------------------------------
-const MatrixRow = memo(function MatrixRow({ row, months }) {
-  const wa = toWhatsappNumber(row.mobile_no);
-  const dial = String(row.mobile_no || '').replace(/\D/g, '');
+const ReportRow = memo(function ReportRow({ row, months, activeIdx, rank, onPickMonth }) {
+  const pv = getRowPv(row, months[activeIdx], activeIdx);
+  const amt = getRowAmt(row, months[activeIdx], activeIdx);
   return (
-    <tr>
-      <td className="sl">
-        <div style={{ fontWeight: 800, overflow: 'hidden', textOverflow: 'ellipsis' }}>{row.name}</div>
-        <div style={{ fontSize: 11, color: COLORS.mu, marginTop: 2 }}>ID {row.buyer_id}{row.leg_type ? ` • ${row.leg_type}` : ''}</div>
-        <div style={{ fontSize: 10, color: '#0369A1', marginTop: 1 }}>KYC: {formatKyc(row.kyc_status)}</div>
-      </td>
-      <td style={{ color: COLORS.mu }}>{row.district || '—'}</td>
-      {months.map((m, i) => {
-        const pv = row.monthly_pv?.[m] ?? (i === 0 ? row.current_month_pv || 0 : 0);
-        const amt = row.monthly_purchase_amt?.[m] ?? (i === 0 ? row.repurchase_amt || 0 : 0);
-        return (
-          <td key={m} className="num">
-            <div style={{ fontWeight: 800, fontSize: i === 0 ? 13.5 : 12.5, color: Number(pv) > 0 ? (i === 0 ? COLORS.green : '#0F1226') : COLORS.slate }}>{formatNumber(pv)} PV</div>
-            <div style={{ fontSize: 11, color: COLORS.mu, marginTop: 2 }}>₹ {formatNumber(amt)}</div>
-          </td>
-        );
-      })}
-      <td className="sr">
-        <div style={{ display: 'flex', gap: 6, justifyContent: 'center' }}>
-          {dial.length >= 10
-            ? <a className="ll-round" href={`tel:+${wa || dial}`} title="Call"><Phone size={14} /></a>
-            : <span className="ll-round off"><Phone size={14} /></span>}
-          {wa
-            ? <a className="ll-round wa" target="_blank" rel="noreferrer" title="WhatsApp"
-              href={`https://wa.me/${wa}?text=${encodeURIComponent(`Namaste ${row.name} ji! RCM team business update.`)}`}><MessageCircle size={14} /></a>
-            : <span className="ll-round off"><MessageCircle size={14} /></span>}
+    <div className="rp-row">
+      <div className="rp-who">
+        <div className="rp-rank">{rank}</div>
+        <div style={{ minWidth: 0 }}>
+          <div className="rp-nm" title={row.name}>{row.name || `Associate #${row.buyer_id}`}</div>
+          <div className="rp-meta">
+            <span>ID {row.buyer_id}</span>
+            {row.leg_type && <span className="lg">{row.leg_type}</span>}
+            {row.district && <span>{row.district}</span>}
+          </div>
         </div>
-      </td>
-    </tr>
+      </div>
+
+      <div className="rp-main">
+        <div className="pv">{formatNumber(pv)}<small>PV</small></div>
+        <div className="amt">₹ {formatNumber(amt)}</div>
+      </div>
+
+      <div className="rp-hist">
+        {months.map((m, i) => {
+          const v = getRowPv(row, m, i);
+          return (
+            <button key={m} type="button" className={`rp-h${i === activeIdx ? ' on' : ''}`} onClick={() => onPickMonth(i)}>
+              <span>{splitMonth(m).label}</span>
+              <b className={v > 0 ? '' : 'z'}>{v > 0 ? `${formatNumber(v)} PV` : '—'}</b>
+            </button>
+          );
+        })}
+      </div>
+    </div>
   );
 });
 
@@ -1165,7 +877,7 @@ export default function LifelinesPage() {
   const [joiningLegTab, setJoiningLegTab] = useState('all');
   const [historyMonthFilter, setHistoryMonthFilter] = useState('all');
 
-  // Shared Month & Year selector (works across Overview, Tree, Active Builders, Reports)
+  // Shared Month & Year selector (works across Overview, Tree, Active Builders, Reports, Purchasers)
   const [selectedYear, setSelectedYear] = useState(currentYearStr);
   const [selectedMonth, setSelectedMonth] = useState(currentMonthStr);
   const monthKey = `${selectedYear}${selectedMonth}`;
@@ -1178,6 +890,21 @@ export default function LifelinesPage() {
   const [builderSearch, setBuilderSearch] = useState('');
   const builderSwipeRef = useRef({ x: 0, y: 0, active: false });
   const legPillsRef = useRef(null);
+
+  // Active Purchasers Drawer state (Total + Leg-wise Count & List)
+  const [purchasersOpen, setPurchasersOpen] = useState(false);
+  const [purchasersLeg, setPurchasersLeg] = useState('all');
+  const [purchasersSearch, setPurchasersSearch] = useState('');
+  const [purchasersLoading, setPurchasersLoading] = useState(false);
+  const [purchasersPayload, setPurchasersPayload] = useState({
+    rootLegs: [],
+    byLeg: {},
+    data: [],
+    totalActivePurchasers: 0,
+    selfPurchased: false,
+    selfPurchaser: null,
+    hasSnapshotData: true
+  });
 
   // Reports state
   const [assistantQuery, setAssistantQuery] = useState('');
@@ -1193,6 +920,8 @@ export default function LifelinesPage() {
   const [loadingAssistant, setLoadingAssistant] = useState(false);
   const [matrixPage, setMatrixPage] = useState(0);
   const [selectedLegFilter, setSelectedLegFilter] = useState('all');
+  const [reportMonthIdx, setReportMonthIdx] = useState(0);
+  const reportSwipeRef = useRef({ x: 0, y: 0, active: false });
 
   const [gate, setGate] = useState(Boolean(initialId));
   const [pull, setPull] = useState(0);
@@ -1204,10 +933,13 @@ export default function LifelinesPage() {
   const monthKeyRef = useRef(monthKey);
   const isPastMonthRef = useRef(isViewingPastMonth);
   const scopedTreeRootRef = useRef(scopedTreeRoot);
+  const purchasersOpenRef = useRef(purchasersOpen);
   const assistantQueryRef = useRef('');
   const assistReqRef = useRef(0);
   const buildersReqRef = useRef(0);
+  const purchasersReqRef = useRef(0);
   const loadedBuildersKeyRef = useRef('');
+  const loadedPurchasersKeyRef = useRef('');
   const loadedAssistantKeyRef = useRef('');
   const lastCompleteRef = useRef(0);
   const syncCompleteRef = useRef(null);
@@ -1225,6 +957,7 @@ export default function LifelinesPage() {
   useEffect(() => { activeTabRef.current = activeTab; }, [activeTab]);
   useEffect(() => { monthKeyRef.current = monthKey; isPastMonthRef.current = isViewingPastMonth; }, [monthKey, isViewingPastMonth]);
   useEffect(() => { scopedTreeRootRef.current = scopedTreeRoot; }, [scopedTreeRoot]);
+  useEffect(() => { purchasersOpenRef.current = purchasersOpen; }, [purchasersOpen]);
   useEffect(() => { assistantQueryRef.current = assistantQuery; }, [assistantQuery]);
 
   const scheduleRender = useCallback(() => {
@@ -1276,12 +1009,23 @@ export default function LifelinesPage() {
     sessionRef.current += 1;
     visitedRef.current = {};
     loadedBuildersKeyRef.current = '';
+    loadedPurchasersKeyRef.current = '';
     loadedAssistantKeyRef.current = '';
     kidsRef.current = new Map();
     inflightRef.current = new Map();
     failedRef.current = new Set();
     setOverview(null);
     setBuildersPayload({ rootLegs: [], byLeg: {}, count: 0, hasSnapshotData: true });
+    setPurchasersPayload({
+      rootLegs: [],
+      byLeg: {},
+      data: [],
+      totalActivePurchasers: 0,
+      selfPurchased: false,
+      selfPurchaser: null,
+      hasSnapshotData: true
+    });
+    setPurchasersOpen(false);
     setMatrixData([]);
     setNav({ path: [], idx: 0 });
     setScopedTreeRoot(null);
@@ -1292,6 +1036,7 @@ export default function LifelinesPage() {
     setAssistantQuery('');
     setReportInput('');
     setSelectedLegFilter('all');
+    setReportMonthIdx(0);
     setBuilderSearch('');
     setSyncing(false);
     setLiveBanner('');
@@ -1357,6 +1102,50 @@ export default function LifelinesPage() {
     }
   }, []);
 
+  const loadPurchasers = useCallback(async (id, mKey, sid) => {
+    const rid = ++purchasersReqRef.current;
+    loadedPurchasersKeyRef.current = `${id}:${mKey}`;
+    setPurchasersLoading(true);
+    try {
+      const json = await fetchActivePurchasersForMonth(id, mKey);
+      if (sid !== sessionRef.current || rid !== purchasersReqRef.current) return;
+      if (json?.success) {
+        setPurchasersPayload({
+          rootLegs: Array.isArray(json.rootLegs) ? json.rootLegs : [],
+          byLeg: json.byLeg && typeof json.byLeg === 'object' ? json.byLeg : {},
+          data: Array.isArray(json.data) ? json.data : [],
+          totalActivePurchasers: Number(json.totalActivePurchasers || 0),
+          selfPurchased: Boolean(json.selfPurchased),
+          selfPurchaser: json.selfPurchaser || null,
+          hasSnapshotData: json.hasSnapshotData !== false
+        });
+      } else {
+        setPurchasersPayload((prev) => ({ ...prev, rootLegs: [], byLeg: {}, data: [], totalActivePurchasers: 0 }));
+      }
+    } catch (e) {
+      if (sid === sessionRef.current && rid === purchasersReqRef.current) {
+        setPurchasersPayload((prev) => ({ ...prev, rootLegs: [], byLeg: {}, data: [] }));
+        if (e.status === 401) {
+          setModalSubtitle('Your session expired. Sign in to RCM to continue.');
+          setShowSyncModal(true);
+        }
+      }
+    } finally {
+      if (sid === sessionRef.current && rid === purchasersReqRef.current) setPurchasersLoading(false);
+    }
+  }, []);
+
+  const openPurchasersModal = useCallback((initialLeg = 'all') => {
+    setPurchasersLeg(initialLeg);
+    setPurchasersSearch('');
+    setPurchasersOpen(true);
+    const id = activeIdRef.current;
+    const mKey = monthKeyRef.current;
+    if (id && loadedPurchasersKeyRef.current !== `${id}:${mKey}`) {
+      loadPurchasers(id, mKey, sessionRef.current);
+    }
+  }, [loadPurchasers]);
+
   const loadAssistant = useCallback(async (id, queryStr, mKey, sid) => {
     const rid = ++assistReqRef.current;
     loadedAssistantKeyRef.current = `${id}:${mKey}:${queryStr}`;
@@ -1413,7 +1202,7 @@ export default function LifelinesPage() {
     }
   }, []);
 
-  // Load Overview first (keeps initial load fast and avoids 504s); Builders & Reports load on-demand
+  // Load Overview first (fast initial render); Builders, Purchasers & Reports load on-demand
   const loadAll = useCallback(async (id, { skipLiveCheck = false } = {}) => {
     if (!id) return;
     const sid = sessionRef.current;
@@ -1422,6 +1211,7 @@ export default function LifelinesPage() {
     setLoadError('');
     setBooting(true);
     loadedBuildersKeyRef.current = '';
+    loadedPurchasersKeyRef.current = '';
     loadedAssistantKeyRef.current = '';
     clearTreeCache();
 
@@ -1443,12 +1233,15 @@ export default function LifelinesPage() {
       } else if (activeTabRef.current === 'assistant') {
         loadAssistant(id, assistantQueryRef.current, mKey, sid);
       }
+      if (purchasersOpenRef.current) {
+        loadPurchasers(id, mKey, sid);
+      }
     } finally {
       if (sid === sessionRef.current) {
         setBooting(false);
       }
     }
-  }, [loadOverview, loadBuilders, loadAssistant, clearTreeCache, verifyLiveOnVisit]);
+  }, [loadOverview, loadBuilders, loadPurchasers, loadAssistant, clearTreeCache, verifyLiveOnVisit]);
 
   useEffect(() => {
     if (initialId) loadAll(initialId); else setShowSyncModal(true);
@@ -1478,13 +1271,14 @@ export default function LifelinesPage() {
     return () => clearTimeout(t);
   }, [reportInput]);
 
-  // Reload active views cleanly when Month or Year changes (uses ref for scopedTreeRoot to prevent loops)
+  // Reload active views cleanly when Month or Year changes
   useEffect(() => {
     if (firstMonthEffectRef.current) { firstMonthEffectRef.current = false; return; }
     const id = activeIdRef.current;
     if (!id) return;
     const sid = sessionRef.current;
     loadedBuildersKeyRef.current = '';
+    loadedPurchasersKeyRef.current = '';
     loadedAssistantKeyRef.current = '';
     clearTreeCache();
     loadOverview(id, monthKey, isViewingPastMonth, sid);
@@ -1492,6 +1286,9 @@ export default function LifelinesPage() {
       loadBuilders(id, monthKey, sid);
     } else if (activeTabRef.current === 'assistant') {
       loadAssistant(id, assistantQueryRef.current, monthKey, sid);
+    }
+    if (purchasersOpenRef.current) {
+      loadPurchasers(id, monthKey, sid);
     }
     const curScoped = scopedTreeRootRef.current;
     if (curScoped) {
@@ -1503,7 +1300,7 @@ export default function LifelinesPage() {
         })
         .catch(() => {});
     }
-  }, [monthKey, isViewingPastMonth, clearTreeCache, loadOverview, loadBuilders, loadAssistant]);
+  }, [monthKey, isViewingPastMonth, clearTreeCache, loadOverview, loadBuilders, loadPurchasers, loadAssistant]);
 
   useEffect(() => {
     if (firstQueryEffectRef.current) { firstQueryEffectRef.current = false; return; }
@@ -1566,11 +1363,16 @@ export default function LifelinesPage() {
   }, [search, activeBuyerId, monthKey, isViewingPastMonth]);
 
   useEffect(() => {
-    if (!drawerOpen) return undefined;
-    const onKey = (e) => { if (e.key === 'Escape') setDrawerOpen(false); };
+    if (!drawerOpen && !purchasersOpen) return undefined;
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        setDrawerOpen(false);
+        setPurchasersOpen(false);
+      }
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [drawerOpen]);
+  }, [drawerOpen, purchasersOpen]);
 
   useEffect(() => {
     if (!notice) return undefined;
@@ -1747,6 +1549,7 @@ export default function LifelinesPage() {
   const openMemberTree = useCallback((memberNode, returnTab = 'builders') => {
     if (!memberNode) return;
     setDrawerOpen(false);
+    setPurchasersOpen(false);
     setScopedTreeRoot({
       buyer_id: memberNode.buyer_id ?? memberNode.id,
       name: memberNode.name || `Associate #${nid(memberNode)}`,
@@ -1817,6 +1620,41 @@ export default function LifelinesPage() {
     openMemberDetails(r);
   }, [openMemberDetails]);
 
+  // ----- Active Purchasers (Leg-wise Count & Filtered List) -----
+  const activePurchasersByLeg = useMemo(() => {
+    if (Array.isArray(ovData.active_purchasers_by_leg) && ovData.active_purchasers_by_leg.length > 0) {
+      return ovData.active_purchasers_by_leg;
+    }
+    return directLegs.map((l, i) => ({
+      leg: l.leg || String.fromCharCode(65 + i),
+      leg_type: `Leg ${l.leg || String.fromCharCode(65 + i)}`,
+      head_id: l.head_id || l.buyer_id,
+      head_name: l.head_name || l.name,
+      active_purchasers: Number(l.active_purchasers ?? l.active_members ?? 0),
+      pv: l.total_leg_subtree_pv ?? l.pv ?? 0
+    }));
+  }, [ovData.active_purchasers_by_leg, directLegs]);
+
+  const displayedPurchasers = useMemo(() => {
+    let base = [];
+    if (purchasersLeg === 'all') {
+      base = purchasersPayload.data || [];
+    } else if (purchasersLeg === 'SELF') {
+      base = purchasersPayload.selfPurchaser ? [purchasersPayload.selfPurchaser] : [];
+    } else {
+      base = Array.isArray(purchasersPayload.byLeg?.[purchasersLeg])
+        ? purchasersPayload.byLeg[purchasersLeg]
+        : [];
+    }
+    const q = purchasersSearch.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter((p) =>
+      `${p.buyer_id} ${p.name || ''} ${p.district || ''} ${p.mobile_no || ''} ${p.leg_type || ''}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [purchasersPayload, purchasersLeg, purchasersSearch]);
+
   // ----- Active Builders Leg Navigation & Swipe -----
   const builderLegTabs = useMemo(() => {
     if (buildersPayload.rootLegs && buildersPayload.rootLegs.length > 0) {
@@ -1869,21 +1707,71 @@ export default function LifelinesPage() {
     const dx = e.changedTouches[0].clientX - s.x;
     const dy = e.changedTouches[0].clientY - s.y;
     if (Math.abs(dx) >= 44 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-      if (dx < 0) shiftBuilderLeg(1); // swipe right-to-left => next leg (A -> B -> C)
-      else shiftBuilderLeg(-1);       // swipe left-to-right => prev leg (C -> B -> A)
+      if (dx < 0) shiftBuilderLeg(1);
+      else shiftBuilderLeg(-1);
     }
   };
 
-  // ----- Reports filtering -----
-  const filteredRows = useMemo(() => (selectedLegFilter === 'all'
-    ? matrixData
-    : matrixData.filter((r) => r.leg_type && String(r.leg_type).toLowerCase().includes(selectedLegFilter.toLowerCase()))),
-  [matrixData, selectedLegFilter]);
+  // ----- Reports (Swipeable Month Switcher + Client-side Leg Filter) -----
+  useEffect(() => { setReportMonthIdx(0); setMatrixPage(0); }, [monthKey]);
+
+  const safeMonthIdx = Math.min(reportMonthIdx, Math.max(0, matrixMonths.length - 1));
+
+  const buyersInMonth = useMemo(
+    () => matrixData.filter((r) => getRowPv(r, matrixMonths[safeMonthIdx], safeMonthIdx) > 0),
+    [matrixData, matrixMonths, safeMonthIdx]
+  );
+
+  const legOptions = useMemo(() => [
+    { leg: 'all', label: 'All', name: '', count: buyersInMonth.length },
+    ...directLegs.map((l, i) => {
+      const letter = l.leg || String.fromCharCode(65 + i);
+      return {
+        leg: letter,
+        label: `Leg ${letter}`,
+        name: l.head_name || l.name || '',
+        count: buyersInMonth.filter((r) => matchesLeg(r, letter)).length
+      };
+    })
+  ], [buyersInMonth, directLegs]);
+
+  const filteredRows = useMemo(() => {
+    const list = selectedLegFilter === 'all' ? buyersInMonth : buyersInMonth.filter((r) => matchesLeg(r, selectedLegFilter));
+    return [...list].sort((a, b) =>
+      getRowPv(b, matrixMonths[safeMonthIdx], safeMonthIdx) - getRowPv(a, matrixMonths[safeMonthIdx], safeMonthIdx));
+  }, [buyersInMonth, selectedLegFilter, matrixMonths, safeMonthIdx]);
+
   const pagedRows = useMemo(
     () => filteredRows.slice(matrixPage * MATRIX_PAGE, (matrixPage + 1) * MATRIX_PAGE),
     [filteredRows, matrixPage]
   );
 
+  const reportTotals = useMemo(() => filteredRows.reduce((acc, r) => ({
+    pv: acc.pv + getRowPv(r, matrixMonths[safeMonthIdx], safeMonthIdx),
+    amt: acc.amt + getRowAmt(r, matrixMonths[safeMonthIdx], safeMonthIdx)
+  }), { pv: 0, amt: 0 }), [filteredRows, matrixMonths, safeMonthIdx]);
+
+  const shiftReportMonth = useCallback((delta) => {
+    setReportMonthIdx((i) => Math.min(matrixMonths.length - 1, Math.max(0, i + delta)));
+    setMatrixPage(0);
+  }, [matrixMonths.length]);
+
+  const onReportTouchStart = (e) => {
+    if (!e.touches?.[0]) return;
+    reportSwipeRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, active: true };
+  };
+  const onReportTouchEnd = (e) => {
+    const s = reportSwipeRef.current;
+    if (!s.active || !e.changedTouches?.[0]) return;
+    s.active = false;
+    const dx = e.changedTouches[0].clientX - s.x;
+    const dy = e.changedTouches[0].clientY - s.y;
+    if (Math.abs(dx) >= 44 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      shiftReportMonth(dx > 0 ? 1 : -1);
+    }
+  };
+
+  // ----- Member Drawer Derived Data -----
   const memberPhone = toWhatsappNumber(selectedMember?.mobile || selectedMember?.mobile_no);
   const memberJoinings = useMemo(
     () =>
@@ -1988,8 +1876,6 @@ export default function LifelinesPage() {
 
   return (
     <div className="ll">
-      <style>{CSS}</style>
-
       {(pull > 6 || refreshing) && (
         <div className="ll-ptr" style={{ transform: `translate(-50%, ${refreshing ? 18 : pull - 30}px)`, opacity: refreshing ? 1 : Math.min(1, pull / PULL_TRIGGER) }}>
           <RefreshCw size={18} className={refreshing ? 'spin' : ''} style={refreshing ? undefined : { transform: `rotate(${pull * 4}deg)` }} />
@@ -2011,8 +1897,8 @@ export default function LifelinesPage() {
           </div>
         )}
 
-        {/* TOP PROFILE HEADER — Hidden on Active Builders tab to maximize workspace */}
-        {activeTab !== 'builders' && (
+        {/* TOP PROFILE HEADER — Shown only on Overview tab */}
+        {activeTab === 'overview' && (
           <header className="ll-card ll-head">
             <div className="ll-who">
               <Avatar name={rootIdentity.name} id={activeBuyerId} photoUrl={photoUrl} color="#D9B45A" size={54} fontSize={17} />
@@ -2128,10 +2014,43 @@ export default function LifelinesPage() {
               </div>
 
               <div className="ll-card ll-stat">
-                <div className="ico"><UserCheck size={19} /></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                  <div className="ico"><UserCheck size={19} /></div>
+                  <button
+                    type="button"
+                    className="ll-btn"
+                    style={{ height: 30, padding: '0 10px', fontSize: 11.5 }}
+                    onClick={() => openPurchasersModal('all')}
+                  >
+                    <span>View List</span><ArrowUpRight size={13} />
+                  </button>
+                </div>
                 <div className="l">Active Purchasers</div>
                 <div className="v" style={{ color: COLORS.green }}>{formatNumber(activeCount)}</div>
-                <div className="n">Members who bought above 0 PV in {formatMonthKeyLabel(monthKey)}.</div>
+                <div className="n">Tap any leg below to see buyers in {formatMonthKeyLabel(monthKey)}.</div>
+
+                <div className="ll-ap-pills">
+                  {activePurchasersByLeg.map((lg) => (
+                    <button
+                      key={lg.leg}
+                      type="button"
+                      className="ll-ap-pill"
+                      onClick={() => openPurchasersModal(lg.leg)}
+                    >
+                      Leg {lg.leg}: {formatNumber(lg.active_purchasers)}
+                    </button>
+                  ))}
+                  {ovData.self_purchased && (
+                    <button
+                      type="button"
+                      className="ll-ap-pill self"
+                      onClick={() => openPurchasersModal('SELF')}
+                    >
+                      Self: 1
+                    </button>
+                  )}
+                </div>
+
                 <div className="split-row">
                   <span style={{ color: '#D97706' }}>Inactive {formatNumber(inactiveCount)}</span>
                   <span style={{ color: COLORS.red }}>Terminated {formatNumber(terminatedCount)}</span>
@@ -2181,7 +2100,9 @@ export default function LifelinesPage() {
                             {leg.highest_pin && <span className="ll-chip g">{leg.highest_pin}</span>}
                           </div>
                           <div style={{ fontSize: 14.5, fontWeight: 800, marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{leg.head_name || leg.name}</div>
-                          <div style={{ fontSize: 11, color: COLORS.mu, marginTop: 1 }}>ID {headId}</div>
+                          <div style={{ fontSize: 11, color: COLORS.mu, marginTop: 1 }}>
+                            ID {headId} • {formatNumber(leg.active_purchasers ?? leg.active_members ?? 0)} buyers
+                          </div>
                         </div>
                       </div>
                       <div style={{ textAlign: 'right', flexShrink: 0 }}>
@@ -2426,75 +2347,101 @@ export default function LifelinesPage() {
           <div className="ll-card ll-sec" style={{ marginTop: 0 }}>
             <div className="ll-sechd">
               <div>
-                <h3>Team Performance Reports</h3>
-                <p>Current month live PV & past closed months history across members, with instant search and leg filter.</p>
+                <h3>Team Performance Report</h3>
+                <p>Sirf wahi members jinhone is mahine kharidi ki hai. Pichla mahina dekhne ke liye swipe karo.</p>
               </div>
               <MonthYearPicker
-                selectedYear={selectedYear}
-                setSelectedYear={setSelectedYear}
-                selectedMonth={selectedMonth}
-                setSelectedMonth={setSelectedMonth}
-                years={years}
+                selectedYear={selectedYear} setSelectedYear={setSelectedYear}
+                selectedMonth={selectedMonth} setSelectedMonth={setSelectedMonth}
+                years={years} compact
               />
             </div>
 
-            <input type="search" className="ll-in" value={reportInput} onChange={(e) => setReportInput(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') setAssistantQuery(reportInput.trim()); }}
-              placeholder="Search by name, ID, mobile, or try: inactive members, leg A greater than 1000 PV"
-              style={{ height: 44, marginBottom: 14 }} />
+            {/* Month switcher */}
+            <div className="rp-months">
+              <button type="button" className="ll-btn ic" aria-label="Pichla mahina"
+                disabled={safeMonthIdx >= matrixMonths.length - 1} onClick={() => shiftReportMonth(1)}>
+                <ChevronLeft size={17} />
+              </button>
+              <div className="rp-mtrack" role="tablist" aria-label="Month">
+                {matrixMonths.map((m, i) => {
+                  const { label, tag } = splitMonth(m);
+                  return (
+                    <button key={m} type="button" role="tab" aria-selected={i === safeMonthIdx}
+                      className={`rp-mpill${i === safeMonthIdx ? ' on' : ''}`}
+                      onClick={() => { setReportMonthIdx(i); setMatrixPage(0); }}>
+                      <b>{label}</b>
+                      <small>{tag || (i === 0 ? 'Live' : 'Closed')}</small>
+                    </button>
+                  );
+                })}
+              </div>
+              <button type="button" className="ll-btn ic" aria-label="Agla mahina"
+                disabled={safeMonthIdx <= 0} onClick={() => shiftReportMonth(-1)}>
+                <ChevronRight size={17} />
+              </button>
+            </div>
 
-            <div className="ll-chips">
-              {[
-                { label: 'All Members', q: 'all', leg: 'all', count: totalTeamCount, unit: '' },
-                ...directLegs.map((leg, idx) => {
-                  const letter = leg.leg || String.fromCharCode(65 + idx);
-                  return {
-                    label: `Leg ${letter}: ${leg.head_name || leg.name || 'N/A'}`,
-                    q: `leg ${letter}`,
-                    leg: letter,
-                    count: leg.total_leg_subtree_pv ?? leg.pv ?? 0,
-                    unit: ' PV'
-                  };
-                })
-              ].map((c) => (
-                <button key={c.label} type="button" className={`ll-fchip${selectedLegFilter === c.leg ? ' on' : ''}`}
-                  onClick={() => { setSelectedLegFilter(c.leg); setMatrixPage(0); setAssistantQuery(c.q); }}>
-                  {c.label} ({formatNumber(c.count)}{c.unit})
+            {/* Leg selector */}
+            <div className="rp-legs" role="tablist" aria-label="Select leg">
+              {legOptions.map((o) => (
+                <button key={o.leg} type="button" role="tab" aria-selected={selectedLegFilter === o.leg}
+                  className={`rp-leg${selectedLegFilter === o.leg ? ' on' : ''}`}
+                  onClick={() => { setSelectedLegFilter(o.leg); setMatrixPage(0); }}>
+                  <span className="lname">{o.label}{o.name ? ` · ${o.name}` : ''}</span>
+                  <span className="cnt">{formatNumber(o.count)}</span>
                 </button>
               ))}
             </div>
 
-            <div className="ll-tw">
-              <table className="ll-tbl">
-                <thead>
-                  <tr>
-                    <th className="sl">Member</th>
-                    <th>District</th>
-                    {matrixMonths.map((m) => (
-                      <th key={m} className="num" style={{ minWidth: 132 }}>
-                        <div>{m.includes('(') ? m.split(' (')[0] : m}</div>
-                        {m.includes('(') && <div style={{ fontSize: 10.5, fontWeight: 500 }}>({m.split(' (')[1].replace(')', '')})</div>}
-                      </th>
-                    ))}
-                    <th className="sr" style={{ textAlign: 'center' }}>Contact</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {loadingAssistant ? (
-                    <tr><td colSpan={matrixMonths.length + 3} className="ll-empty">
-                      <div className="spin" style={{ display: 'inline-block', width: 22, height: 22, border: `3px solid ${COLORS.green}`, borderTopColor: 'transparent', borderRadius: '50%' }} />
-                      <div style={{ marginTop: 10 }}>Loading records...</div>
-                    </td></tr>
-                  ) : pagedRows.length > 0 ? (
-                    pagedRows.map((row) => <MatrixRow key={row.buyer_id} row={row} months={matrixMonths} />)
-                  ) : (
-                    <tr><td colSpan={matrixMonths.length + 3} className="ll-empty">
-                      {crawlRunning ? 'Your group is still updating...' : 'No members match this search.'}
-                    </td></tr>
-                  )}
-                </tbody>
-              </table>
+            {/* Search */}
+            <input type="search" className="ll-in" value={reportInput}
+              onChange={(e) => setReportInput(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') setAssistantQuery(reportInput.trim()); }}
+              placeholder="Naam, ID ya mobile se search karo"
+              style={{ height: 44, marginBottom: 14 }} />
+
+            {/* Summary */}
+            <div className="rp-sum">
+              <div className="rp-sc dk">
+                <span className="k">Total PV ({splitMonth(matrixMonths[safeMonthIdx]).label})</span>
+                <span className="v">{formatNumber(reportTotals.pv)} PV</span>
+              </div>
+              <div className="rp-sc">
+                <span className="k">Khareedne wale</span>
+                <span className="v">{formatNumber(filteredRows.length)}</span>
+              </div>
+              <div className="rp-sc">
+                <span className="k">Total Purchase</span>
+                <span className="v">₹ {formatNumber(reportTotals.amt)}</span>
+              </div>
             </div>
+
+            {/* Members (swipe area) */}
+            <div className="rp-list" onTouchStart={onReportTouchStart} onTouchEnd={onReportTouchEnd}>
+              {loadingAssistant ? (
+                <div className="ll-empty">
+                  <div className="spin" style={{ display: 'inline-block', width: 22, height: 22, border: `3px solid ${COLORS.green}`, borderTopColor: 'transparent', borderRadius: '50%' }} />
+                  <div style={{ marginTop: 10 }}>Loading records...</div>
+                </div>
+              ) : pagedRows.length > 0 ? (
+                pagedRows.map((row, i) => (
+                  <ReportRow key={row.buyer_id} row={row} months={matrixMonths} activeIdx={safeMonthIdx}
+                    rank={matrixPage * MATRIX_PAGE + i + 1}
+                    onPickMonth={(idx) => setReportMonthIdx(idx)} />
+                ))
+              ) : (
+                <div className="ll-empty">
+                  {crawlRunning ? 'Your group is still updating...' : 'Is mahine is leg me kisi ne khareedi nahi ki.'}
+                </div>
+              )}
+            </div>
+
+            {matrixMonths.length > 1 && (
+              <div className="rp-dots" aria-hidden="true">
+                {matrixMonths.map((m, i) => <i key={m} className={i === safeMonthIdx ? 'on' : ''} />)}
+              </div>
+            )}
 
             {filteredRows.length > MATRIX_PAGE && (
               <div className="ll-pager">
@@ -2551,6 +2498,151 @@ export default function LifelinesPage() {
       )}
       {activeTab === 'tree' && !activeBuyerId && (
         <div className="ll-wrap"><div className="ll-card ll-empty">Connect your RCM account to open Your Group.</div></div>
+      )}
+
+      {/* ACTIVE PURCHASERS DRAWER (Total + Leg-wise Buyers List) */}
+      {purchasersOpen && (
+        <div className="ll-ov" onClick={() => setPurchasersOpen(false)}>
+          <div className="ll-dr" style={{ width: 'min(540px, 100%)' }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+              <div>
+                <div style={{ fontSize: 17, fontWeight: 800 }}>
+                  Active Purchasers ({formatNumber(purchasersPayload.totalActivePurchasers || activeCount)})
+                </div>
+                <div style={{ fontSize: 12, color: COLORS.mu, marginTop: 2 }}>
+                  {isViewingPastMonth ? `History: ${formatMonthKeyLabel(monthKey)}` : `Current Month: ${formatMonthKeyLabel(monthKey)}`}
+                </div>
+              </div>
+              <button type="button" className="ll-btn ic" aria-label="Close" onClick={() => setPurchasersOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+              <div className="ll-legpills" style={{ flex: '1 1 200px' }}>
+                <button
+                  type="button"
+                  className={`ll-legpill${purchasersLeg === 'all' ? ' on' : ''}`}
+                  style={{ height: 34, padding: '0 12px', fontSize: 12.5 }}
+                  onClick={() => setPurchasersLeg('all')}
+                >
+                  <span>All</span>
+                  <span className="cnt">{formatNumber(purchasersPayload.totalActivePurchasers)}</span>
+                </button>
+                {(purchasersPayload.rootLegs || []).map((rl) => (
+                  <button
+                    key={rl.leg}
+                    type="button"
+                    className={`ll-legpill${purchasersLeg === rl.leg ? ' on' : ''}`}
+                    style={{ height: 34, padding: '0 12px', fontSize: 12.5 }}
+                    onClick={() => setPurchasersLeg(rl.leg)}
+                  >
+                    <span>Leg {rl.leg}</span>
+                    <span className="cnt">{formatNumber(rl.active_purchasers)}</span>
+                  </button>
+                ))}
+                {purchasersPayload.selfPurchased && (
+                  <button
+                    type="button"
+                    className={`ll-legpill${purchasersLeg === 'SELF' ? ' on' : ''}`}
+                    style={{ height: 34, padding: '0 12px', fontSize: 12.5 }}
+                    onClick={() => setPurchasersLeg('SELF')}
+                  >
+                    <span>Self</span>
+                    <span className="cnt">1</span>
+                  </button>
+                )}
+              </div>
+              <MonthYearPicker
+                selectedYear={selectedYear}
+                setSelectedYear={setSelectedYear}
+                selectedMonth={selectedMonth}
+                setSelectedMonth={setSelectedMonth}
+                years={years}
+                compact
+              />
+            </div>
+
+            <div className="ll-bsearchwrap" style={{ marginBottom: 10 }}>
+              <Search size={15} />
+              <input
+                type="search"
+                className="ll-in"
+                style={{ height: 40 }}
+                value={purchasersSearch}
+                onChange={(e) => setPurchasersSearch(e.target.value)}
+                placeholder="Search purchaser by name, ID, mobile, or district..."
+              />
+            </div>
+
+            {purchasersLoading ? (
+              <div className="ll-empty">
+                <div className="spin" style={{ display: 'inline-block', width: 22, height: 22, border: `3px solid ${COLORS.green}`, borderTopColor: 'transparent', borderRadius: '50%' }} />
+                <div style={{ marginTop: 10 }}>Loading purchasers...</div>
+              </div>
+            ) : displayedPurchasers.length > 0 ? (
+              <div className="ll-plist">
+                {displayedPurchasers.map((p) => {
+                  const wa = toWhatsappNumber(p.mobile_no);
+                  const dial = String(p.mobile_no || '').replace(/\D/g, '');
+                  return (
+                    <div key={`${p.root_leg}-${p.buyer_id}`} className="ll-pitem">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: '1 1 200px' }}>
+                        <Avatar name={p.name} id={p.buyer_id} photoUrl={p.photo_url} color={COLORS.green} size={38} fontSize={12.5} />
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: 13.5, fontWeight: 800, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 180 }}>
+                              {p.name}
+                            </span>
+                            <span className="ll-chip t" style={{ padding: '2px 7px', fontSize: 10 }}>{p.leg_type}</span>
+                          </div>
+                          <div style={{ fontSize: 11, color: COLORS.mu, marginTop: 2 }}>
+                            ID {p.buyer_id}{p.district ? ` • ${p.district}` : ''}
+                          </div>
+                          <div style={{ fontSize: 12, fontWeight: 800, color: COLORS.green, marginTop: 2 }}>
+                            Self {formatNumber(p.self_pv)} PV
+                            <span style={{ color: COLORS.mu, fontWeight: 600, marginLeft: 6 }}>
+                              • ₹ {formatNumber(p.repurchase_amt)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexShrink: 0 }}>
+                        {dial.length >= 10 && (
+                          <a className="ll-round" href={`tel:+${wa || dial}`} title="Call"><Phone size={14} /></a>
+                        )}
+                        {wa && (
+                          <a
+                            className="ll-round wa"
+                            target="_blank"
+                            rel="noreferrer"
+                            title="WhatsApp"
+                            href={`https://wa.me/${wa}?text=${encodeURIComponent(`Namaste ${p.name} ji! RCM team purchase update.`)}`}
+                          >
+                            <MessageCircle size={14} />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          className="ll-btn"
+                          style={{ height: 32, padding: '0 9px', fontSize: 11.5 }}
+                          onClick={() => openMemberTree(p, 'overview')}
+                        >
+                          <TreePine size={13} /><span>Tree</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="ll-empty">
+                No active purchasers found for this selection in {formatMonthKeyLabel(monthKey)}.
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {/* MEMBER DRAWER / BOTTOM SHEET */}
@@ -2730,3 +2822,4 @@ function parseDateLooseClient(val) {
   const d = new Date(s);
   return Number.isNaN(d.getTime()) ? null : d;
 }
+
