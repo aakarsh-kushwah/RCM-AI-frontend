@@ -31,6 +31,11 @@ const endSession = () => {
   ['auth_token', 'accessToken', 'refreshToken', 'user', 'lifelines_token', 'rcm_lifelines_token', 'lifelines_buyer_id'].forEach((k) =>
     localStorage.removeItem(k)
   );
+  try {
+    Object.keys(sessionStorage).forEach((k) => {
+      if (k.startsWith('ll_presync_')) sessionStorage.removeItem(k);
+    });
+  } catch (e) { /* ignore */ }
   window.dispatchEvent(new Event('auth:logout'));
   if (hadSession && window.location.pathname !== '/login') {
     window.location.href = '/login';
@@ -209,6 +214,41 @@ export const AuthProvider = ({ children }) => {
     refreshIfNeeded();
   }, []);
 
+  // Silent background Lifelines pre-sync on app/site open (no password needed, non-blocking)
+  useEffect(() => {
+    if (!accessToken || !user) return;
+    try {
+      const buyerId =
+        localStorage.getItem('rcm_active_buyer_id') ||
+        localStorage.getItem('rcm_buyer_id') ||
+        localStorage.getItem('lifelines_buyer_id');
+      const llToken =
+        localStorage.getItem('lifelines_token') ||
+        localStorage.getItem('rcm_lifelines_token');
+
+      if (!buyerId || !llToken) return;
+
+      const presyncKey = `ll_presync_${buyerId}`;
+      const lastRun = Number(sessionStorage.getItem(presyncKey) || 0);
+      // Run once every 10 minutes per browser session
+      if (lastRun && Date.now() - lastRun < 10 * 60 * 1000) return;
+      sessionStorage.setItem(presyncKey, String(Date.now()));
+
+      const apiRoot = API_URL ? (API_URL.endsWith('/api') ? API_URL : `${API_URL}/api`) : '/api';
+      fetch(`${apiRoot}/lifelines/live-check/${encodeURIComponent(buyerId)}`, {
+        method: 'GET',
+        headers: {
+          'x-lifelines-token': llToken,
+          Authorization: `Bearer ${llToken}`
+        },
+        credentials: 'include',
+        cache: 'no-store'
+      }).catch(() => {});
+    } catch (e) {
+      // Fail silently
+    }
+  }, [accessToken, user]);
+
   const fetchUserProfileData = useCallback(async (force = false) => {
     if (profileFetchedRef.current && !force) return;
     profileFetchedRef.current = true;
@@ -263,6 +303,11 @@ export const AuthProvider = ({ children }) => {
     ['auth_token', 'accessToken', 'refreshToken', 'user', 'lifelines_token', 'rcm_lifelines_token', 'lifelines_buyer_id'].forEach((k) =>
       localStorage.removeItem(k)
     );
+    try {
+      Object.keys(sessionStorage).forEach((k) => {
+        if (k.startsWith('ll_presync_')) sessionStorage.removeItem(k);
+      });
+    } catch (e) { /* ignore */ }
     setAccessToken(null);
     setUser(null);
 
