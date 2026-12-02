@@ -8,6 +8,8 @@ const getRowSelectedPv = (row, m) => Number(row?.monthly_pv?.[m] ?? row?.current
 const getRowSelectedAmt = (row, m) => Number(row?.monthly_purchase_amt?.[m] ?? row?.repurchase_amt ?? 0);
 const matchesLeg = (row, letter) =>
   String(row?.leg_type || '').replace(/^leg\s*/i, '').trim().toUpperCase() === String(letter).toUpperCase();
+const isTerminatedRow = (row) =>
+  Number(row?.status) === 0 || String(row?.statusLabel || '').toUpperCase() === 'TERMINATED';
 
 const ReportRow = memo(function ReportRow({ row, pv, amt, rank, onOpen, formatNumber, formatCompactIndian }) {
   return (
@@ -66,6 +68,7 @@ export default function ReportsTab({
   const [visibleCount, setVisibleCount] = useState(BATCH_SIZE);
 
   const reqRef = useRef(0);
+  const lastFetchKeyRef = useRef('');
   const swipeRef = useRef({ x: 0, y: 0, active: false });
   const trackRef = useRef(null);
   const sentinelRef = useRef(null);
@@ -77,12 +80,17 @@ export default function ReportsTab({
     return () => clearTimeout(t);
   }, [searchInput]);
 
-  const loadMatrix = useCallback(async () => {
+  const loadMatrix = useCallback(async ({ force = false } = {}) => {
     if (!buyerId) {
+      lastFetchKeyRef.current = '';
       setRows([]);
       setMonths([]);
       return;
     }
+    const fetchKey = `${buyerId}|${monthKey || ''}|${serverQuery || 'all'}|${apiRoot}`;
+    if (!force && lastFetchKeyRef.current === fetchKey) return;
+    lastFetchKeyRef.current = fetchKey;
+
     const rid = ++reqRef.current;
     setLoading(true);
     try {
@@ -121,7 +129,10 @@ export default function ReportsTab({
         setRows([]);
       }
     } catch (e) {
-      if (rid === reqRef.current) setRows([]);
+      if (rid === reqRef.current) {
+        lastFetchKeyRef.current = '';
+        setRows([]);
+      }
     } finally {
       if (rid === reqRef.current) setLoading(false);
     }
@@ -176,10 +187,15 @@ export default function ReportsTab({
   }, [monthKey]);
 
   const primaryMonth = months[0] || '';
+  const explicitlyWantsTerminated = /\bterminated\b/i.test(searchInput);
 
+  // Exclude terminated members by default so no UI/filter resources are spent on them
   const buyersInMonth = useMemo(
-    () => rows.filter((r) => getRowSelectedPv(r, primaryMonth) > 0),
-    [rows, primaryMonth]
+    () => rows.filter((r) => {
+      if (!explicitlyWantsTerminated && isTerminatedRow(r)) return false;
+      return getRowSelectedPv(r, primaryMonth) > 0;
+    }),
+    [rows, primaryMonth, explicitlyWantsTerminated]
   );
 
   const legOptions = useMemo(() => {

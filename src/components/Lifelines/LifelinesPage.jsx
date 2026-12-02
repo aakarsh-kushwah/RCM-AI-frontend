@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react';
 import {
   ShieldCheck, Activity, TreePine, Sparkles, RefreshCw, LogOut, Search, Phone,
-  MessageCircle, X, ArrowUpRight, ArrowLeft, ChevronsUp, ChevronUp, Info,
+  MessageCircle, X, ArrowUpRight, Info,
   Users, TrendingUp, UserCheck, Wallet, Lock, Eye, EyeOff, Crown, Award, Clock,
   MailCheck, Calendar
 } from 'lucide-react';
@@ -9,29 +9,23 @@ import socketService from '../../services/socketService';
 import * as lifelinesApi from '../../services/lifelinesApiClient';
 import ActiveBuildersTab from './ActiveBuildersTab';
 import ReportsTab from './ReportsTab';
+import TeamTree from '../Lifelines/TeamTree';
 import './LifelinesPage.css';
 
 const {
   syncLifelines,
   logoutLifelines,
   getLifelinesOverview,
-  getTreeChildren,
-  getMemberFullProfile,
-  searchLifelines
+  getMemberFullProfile
 } = lifelinesApi;
 
 const ACTIVE_ID_KEY = 'rcm_active_buyer_id';
 const COLORS = { green: '#16A34A', red: '#DC2626', slate: '#94A3B8', amber: '#F59E0B', mu: '#64748B' };
-const TREE_PAGE = 40;
-const CAP = 4;
-const MAX_DEPTH = 6;
-const MAX_PARALLEL = 4;
 const MIN_LOADER_MS = 700;
 const PULL_TRIGGER = 64;
+const REFRESH_COOLDOWN_MS = 1500;
+const OVERVIEW_CACHE_TTL_MS = 15000;
 
-// ---------------------------------------------------------------------------
-// Helpers & Resilient Month-Aware API Fetchers
-// ---------------------------------------------------------------------------
 const numberFmt = new Intl.NumberFormat('en-IN');
 const formatNumber = (v) => numberFmt.format(Number(v || 0));
 
@@ -56,6 +50,9 @@ const formatCompactIndian = (v, { compactFrom = 1e5 } = {}) => {
 };
 
 const nid = (n) => String(n?.buyer_id ?? n?.id ?? '');
+const isTerminatedItem = (n) =>
+  Number(n?.status ?? 1) === 0 || String(n?.statusLabel || '').toUpperCase() === 'TERMINATED';
+
 const store = {
   get: (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } },
   set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } },
@@ -129,30 +126,12 @@ async function fetchActivePurchasersForMonth(buyerId, monthKey) {
   );
 }
 
-async function fetchChildrenForMonth(rootId, parentId, monthKey, isPastMonth) {
-  if (!isPastMonth && typeof getTreeChildren === 'function') {
-    return getTreeChildren(rootId, parentId);
-  }
-  return fetchLifelinesJson(
-    `/lifelines/tree-children?buyerId=${encodeURIComponent(rootId)}&parentId=${encodeURIComponent(parentId)}&monthKey=${encodeURIComponent(monthKey)}`
-  );
-}
-
 async function fetchMemberProfileForMonth(rootId, memberId, monthKey, isPastMonth) {
   if (!isPastMonth && typeof getMemberFullProfile === 'function') {
     return getMemberFullProfile(rootId, memberId);
   }
   return fetchLifelinesJson(
     `/lifelines/member/${encodeURIComponent(memberId)}?rootBuyerId=${encodeURIComponent(rootId)}&monthKey=${encodeURIComponent(monthKey)}`
-  );
-}
-
-async function searchLifelinesForMonth(rootId, query, monthKey, isPastMonth) {
-  if (!isPastMonth && typeof searchLifelines === 'function') {
-    return searchLifelines(rootId, query);
-  }
-  return fetchLifelinesJson(
-    `/lifelines/search?rootBuyerId=${encodeURIComponent(rootId)}&q=${encodeURIComponent(query)}&monthKey=${encodeURIComponent(monthKey)}`
   );
 }
 
@@ -189,12 +168,6 @@ const formatPersonLabel = (name, id) => {
   return '';
 };
 
-const getRing = (n) => {
-  if (Number(n?.status ?? 1) === 0) return { color: COLORS.red, label: 'Terminated', state: 'terminated' };
-  const selfPv = Number(n?.self_pv ?? n?.current_pv ?? 0);
-  if (selfPv > 0) return { color: COLORS.green, label: 'Purchased', state: 'purchased' };
-  return { color: COLORS.slate, label: '0 PV', state: 'zero' };
-};
 const toWhatsappNumber = (m) => {
   const d = String(m || '').replace(/\D/g, '');
   if (d.length === 10) return `91${d}`;
@@ -204,18 +177,6 @@ const getActiveSocket = () => {
   if (typeof socketService?.on === 'function') return socketService;
   return socketService?.getSocket?.() || socketService?.socket || null;
 };
-const makeLimiter = (max) => {
-  let active = 0;
-  const queue = [];
-  const next = () => {
-    if (active >= max || !queue.length) return;
-    active += 1;
-    const { fn, res, rej } = queue.shift();
-    fn().then(res, rej).finally(() => { active -= 1; next(); });
-  };
-  return (fn) => new Promise((res, rej) => { queue.push({ fn, res, rej }); next(); });
-};
-const limitTreeCalls = makeLimiter(MAX_PARALLEL);
 
 // ---------------------------------------------------------------------------
 // Shared Components
@@ -395,359 +356,6 @@ function SetupPendingModal({ info, onClose }) {
 }
 
 // ---------------------------------------------------------------------------
-// Group (tree) pieces
-// ---------------------------------------------------------------------------
-const getStatus = (n) => {
-  const ring = getRing(n);
-  if (ring.state === 'terminated') {
-    return { ...ring, cls: 'r', boxCls: 't', tag: 'Terminated', selfPv: 0 };
-  }
-  const selfPv = Number(n?.self_pv ?? n?.current_pv ?? 0);
-  if (selfPv > 0) {
-    return { ...ring, cls: 'g', boxCls: 'g', tag: `Self ${formatNumber(selfPv)} PV`, selfPv };
-  }
-  return { ...ring, cls: '', boxCls: 'z', tag: 'Self 0 PV', selfPv: 0 };
-};
-
-const Branch = ({ index, count }) => (
-  <>
-    {count > 1 && <div className={`ll-hl${index === 0 ? ' f' : ''}${index === count - 1 ? ' l' : ''}`} />}
-    <div className="ll-st" />
-  </>
-);
-
-function buildPlan(focus, getKids, availW, slot, visible, crawl) {
-  const need = [];
-  let level = [focus];
-  let maxLevel = 0;
-  let widest = 1;
-  for (let d = 1; d <= MAX_DEPTH; d += 1) {
-    const cap = d === 1 ? visible : CAP;
-    const next = [];
-    let slots = 0;
-    let unknown = false;
-    for (let i = 0; i < level.length; i += 1) {
-      const n = level[i];
-      const id = nid(n);
-      const kids = getKids(id);
-      if (kids === undefined) {
-        if (d === 1 || n.has_children || Number(n.children_count) > 0 || crawl) { need.push(id); unknown = true; }
-      } else {
-        const take = Math.min(kids.length, cap);
-        for (let j = 0; j < take; j += 1) next.push(kids[j]);
-        slots += take + (d > 1 && kids.length > cap ? 1 : 0);
-      }
-    }
-    if (d > 2 && unknown) break;
-    if (slots === 0) break;
-    if (d > 2 && slots * slot > availW) break;
-    maxLevel = d;
-    widest = Math.max(widest, slots);
-    level = next;
-  }
-  return { maxLevel, widest, need };
-}
-
-function Subtree({ node, chain, index, count, level, plan, getKids, onPick }) {
-  const id = nid(node);
-  const st = getStatus(node);
-  const showKids = level + 1 <= plan.maxLevel;
-  const kids = showKids ? getKids(id) : undefined;
-  const shown = kids ? kids.slice(0, CAP) : [];
-  const extra = kids ? kids.length - shown.length : 0;
-  const kc = kids ? kids.length : Number(node.children_count ?? node.direct_referrals ?? 0);
-  const slots = shown.length + (extra > 0 ? 1 : 0);
-
-  return (
-    <div className="ll-col">
-      <Branch index={index} count={count} />
-      <div className={`ll-node ${st.boxCls}`} style={{ '--fc': st.color }} role="button" tabIndex={0}
-        onClick={() => onPick(chain)} onKeyDown={(e) => { if (e.key === 'Enter') onPick(chain); }}>
-        <Avatar name={node.name} id={id} photoUrl={node.photo_url} color={st.color} size={32} fontSize={10.5} />
-        <div className="nm" title={node.name || `#${id}`}>{node.name || `#${id}`}</div>
-        <div className="id">ID {id}</div>
-        <span className={`ll-tag ${st.cls}`} title={st.tag}>{st.tag}</span>
-        <span className="ll-kidhint">Direct: {formatNumber(kc)}</span>
-      </div>
-      {slots > 0 && (
-        <>
-          <div className="ll-vline" style={{ '--h': '12px' }} />
-          <div className="ll-row">
-            {shown.map((k, i) => (
-              <Subtree key={nid(k)} node={k} chain={chain.concat(k)} index={i} count={slots}
-                level={level + 1} plan={plan} getKids={getKids} onPick={onPick} />
-            ))}
-            {extra > 0 && (
-              <div className="ll-col">
-                <Branch index={shown.length} count={slots} />
-                <button type="button" className="ll-more" onClick={() => onPick(chain)} aria-label={`${extra} more`}>+{extra}</button>
-              </div>
-            )}
-          </div>
-        </>
-      )}
-    </div>
-  );
-}
-
-function DepthRail({ trail, idx, onChange }) {
-  const trackRef = useRef(null);
-  const draggingRef = useRef(false);
-  const [drag, setDrag] = useState(null);
-  const n = trail.length;
-  const ratio = drag !== null ? drag : (n > 1 ? idx / (n - 1) : 0);
-
-  const pick = useCallback((clientY) => {
-    const el = trackRef.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    const x = Math.min(1, Math.max(0, (clientY - r.top) / r.height));
-    setDrag(x);
-    onChange(Math.round(x * (n - 1)));
-  }, [n, onChange]);
-  const stop = useCallback(() => { draggingRef.current = false; setDrag(null); }, []);
-
-  return (
-    <div className="ll-rail" aria-label="Group depth"
-      onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); draggingRef.current = true; pick(e.clientY); }}
-      onPointerMove={(e) => { if (draggingRef.current) pick(e.clientY); }}
-      onPointerUp={stop} onPointerCancel={stop}>
-      <div className="ll-rtrack" ref={trackRef}>
-        <div className="ll-rfill" style={{ height: `${ratio * 100}%` }} />
-        {n <= 30 && trail.map((t, i) => (
-          <div key={nid(t) + i} className={`ll-tick${i <= idx ? ' on' : ''}`} style={{ top: `${n > 1 ? (i / (n - 1)) * 100 : 0}%` }} />
-        ))}
-        <div className={`ll-thumb${drag === null ? ' s' : ''}`} style={{ top: `${ratio * 100}%` }} />
-        {drag !== null && (
-          <div className="ll-bubble" style={{ top: `${ratio * 100}%` }}>
-            L{idx} • {trail[idx]?.name || nid(trail[idx])}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function TreeScreen({
-  trail, idx, setIdx, onPush, getKids, ensureKids, retry, isLoading, isFailed,
-  crawlRunning, onClose, onProfile, search, setSearch, results, searching, onPickResult,
-  scopedTreeRoot, onResetScopedTree, selectedYear, setSelectedYear, selectedMonth, setSelectedMonth,
-  years, isViewingPastMonth, monthKey
-}) {
-  const focus = trail[idx];
-  const fid = nid(focus);
-  const kids = getKids(fid);
-  const [visible, setVisible] = useState(TREE_PAGE);
-  const [searchFocus, setSearchFocus] = useState(false);
-  const [winW, setWinW] = useState(() => window.innerWidth);
-  const stageRef = useRef(null);
-  const crumbsRef = useRef(null);
-  const dirRef = useRef('');
-  const lastRef = useRef({ fid, idx });
-
-  if (lastRef.current.fid !== fid) {
-    dirRef.current = idx > lastRef.current.idx ? 'grow' : 'shrink';
-    lastRef.current = { fid, idx };
-  }
-
-  useEffect(() => {
-    const f = () => setWinW(window.innerWidth);
-    window.addEventListener('resize', f);
-    return () => window.removeEventListener('resize', f);
-  }, []);
-
-  useEffect(() => {
-    setVisible(TREE_PAGE);
-    if (stageRef.current) stageRef.current.scrollTo(0, 0);
-  }, [fid, monthKey]);
-
-  const slot = winW < 761 ? 106 : 128;
-  const upW = winW < 761 ? 184 : 198;
-  const availW = winW - 68;
-  const plan = buildPlan(focus, getKids, availW, slot, visible, crawlRunning);
-  const needKey = plan.need.join(',');
-
-  useEffect(() => {
-    if (needKey) needKey.split(',').forEach((id) => ensureKids(id));
-  }, [needKey, ensureKids, monthKey]);
-
-  useEffect(() => {
-    const active = crumbsRef.current?.querySelector('[data-active="1"]');
-    if (active?.scrollIntoView) active.scrollIntoView({ inline: 'center', block: 'nearest' });
-  }, [idx, trail.length]);
-
-  const onPick = useCallback((chain) => onPush(chain), [onPush]);
-
-  const st = getStatus(focus);
-  const shownKids = kids ? kids.slice(0, visible) : [];
-  const leftMode = plan.widest * slot > availW;
-  const ancestors = trail.slice(Math.max(0, idx - 2), idx);
-  const hiddenAbove = Math.max(0, idx - 2);
-  const directRefCount = kids ? kids.length : Number(focus.children_count ?? focus.direct_referrals ?? 0);
-
-  return (
-    <div className="ll-tree" style={{ '--slot': `${slot}px`, '--upw': `${upW}px` }}>
-      <div className="ll-tbar">
-        <button type="button" className="ll-btn ic" onClick={onClose} aria-label="Back"><ArrowLeft size={18} /></button>
-        <h2>{scopedTreeRoot ? `${scopedTreeRoot.name || `ID ${nid(scopedTreeRoot)}`}` : 'Your Group'}</h2>
-        {scopedTreeRoot && (
-          <button type="button" className="ll-btn" style={{ height: 34, padding: '0 10px', fontSize: 12 }} onClick={onResetScopedTree}>
-            <span>Full Group</span>
-          </button>
-        )}
-        <div className="ll-tmonth">
-          <MonthYearPicker
-            selectedYear={selectedYear}
-            setSelectedYear={setSelectedYear}
-            selectedMonth={selectedMonth}
-            setSelectedMonth={setSelectedMonth}
-            years={years}
-            compact
-          />
-        </div>
-        <div className="ll-sbox">
-          <Search size={15} />
-          <input className="ll-in" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, ID or mobile..."
-            onFocus={() => setSearchFocus(true)} onBlur={() => setTimeout(() => setSearchFocus(false), 180)} />
-          {searchFocus && search.trim().length >= 2 && (
-            <div className="ll-sres" onPointerDown={(e) => e.preventDefault()}>
-              {searching && <div style={{ padding: 12, fontSize: 12, color: COLORS.mu }}>Searching...</div>}
-              {!searching && results.length === 0 && <div style={{ padding: 12, fontSize: 12, color: COLORS.mu }}>No members found.</div>}
-              {results.map((r) => {
-                const isTerm = Number(r.status ?? 1) === 0;
-                const rSelfPv = Number(r.self_pv ?? r.current_pv ?? 0);
-                return (
-                  <div key={nid(r)} className="it" onClick={() => onPickResult(r)}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                      <div style={{ fontSize: 13, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {r.name || `Associate #${nid(r)}`}
-                      </div>
-                      {r.leg_type && <span className="ll-chip t" style={{ padding: '2px 8px', fontSize: 10 }}>{r.leg_type}</span>}
-                    </div>
-                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 3, fontSize: 11, color: COLORS.mu }}>
-                      <span>ID {nid(r)}</span>
-                      <span>•</span>
-                      <span style={{ color: isTerm ? COLORS.red : rSelfPv > 0 ? COLORS.green : COLORS.mu, fontWeight: 700 }}>
-                        {isTerm ? 'Terminated' : `Self ${formatNumber(rSelfPv)} PV`}
-                      </span>
-                      <span>• Direct: {formatNumber(r.children_count ?? r.direct_referrals ?? 0)}</span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className="ll-tlegend">
-        <span><i style={{ background: COLORS.green }} />Purchased (Self PV &gt; 0)</span>
-        <span><i style={{ background: COLORS.slate }} />0 PV (No Purchase)</span>
-        <span><i style={{ background: COLORS.red }} />Terminated</span>
-      </div>
-
-      <div className="ll-crumbbar">
-        <button type="button" className="ll-btn" style={{ height: 32, padding: '0 10px' }} disabled={idx === 0} onClick={() => setIdx(idx - 1)}>
-          <ChevronUp size={15} /><span>Back</span>
-        </button>
-        <button type="button" className="ll-btn" style={{ height: 32, padding: '0 10px' }} disabled={idx === 0} onClick={() => setIdx(0)}>
-          <ChevronsUp size={15} /><span>Top</span>
-        </button>
-        {isViewingPastMonth && (
-          <span className="ll-chip gold" style={{ padding: '4px 9px', fontSize: 11 }}>
-            History: {formatMonthKeyLabel(monthKey)}
-          </span>
-        )}
-        <div className="ll-crumbs" ref={crumbsRef}>
-          {trail.map((t, i) => (
-            <React.Fragment key={nid(t) + i}>
-              {i > 0 && <span className="ll-sep">›</span>}
-              <button type="button" data-active={i === idx ? '1' : '0'}
-                className={`ll-crumb${i === idx ? ' on' : ''}${i > idx ? ' fw' : ''}`} onClick={() => setIdx(i)}>
-                {i === 0 ? (scopedTreeRoot ? (t.name || nid(t)) : 'You') : (t.name || nid(t))}
-              </button>
-            </React.Fragment>
-          ))}
-        </div>
-      </div>
-
-      <div className="ll-stage" ref={stageRef}>
-        <div className={`ll-inner ${leftMode ? 'left' : ''} ${dirRef.current}`} key={`${fid}-${monthKey}`}>
-          <div className="ll-up">
-            {hiddenAbove > 0 && (
-              <>
-                <button type="button" className="ll-more" onClick={() => setIdx(Math.max(0, idx - 3))}>+{hiddenAbove} above</button>
-                <div className="ll-vline" style={{ '--h': '8px' }} />
-              </>
-            )}
-            {ancestors.map((a, i) => {
-              const as = getStatus(a);
-              const pos = idx - ancestors.length + i;
-              return (
-                <React.Fragment key={nid(a) + pos}>
-                  <button type="button" className={`ll-apill ${as.boxCls}`} style={{ '--fc': as.color }} onClick={() => setIdx(pos)}>
-                    <Avatar name={a.name} id={nid(a)} photoUrl={a.photo_url} color={as.color} size={22} fontSize={8} />
-                    <span className="n">{pos === 0 && !scopedTreeRoot ? 'You' : (a.name || nid(a))}</span>
-                  </button>
-                  <div className="ll-vline" style={{ '--h': '10px' }} />
-                </React.Fragment>
-              );
-            })}
-
-            <div className={`ll-fcard ${st.boxCls}`} style={{ '--fc': st.color }}>
-              <button type="button" className="inf" aria-label="View profile" onClick={() => onProfile(focus)}><Info size={13} /></button>
-              <Avatar name={focus.name} id={fid} photoUrl={focus.photo_url} color={st.color} size={40} fontSize={13} />
-              <div className="nm">{focus.name || `Associate #${fid}`}{idx === 0 && !scopedTreeRoot ? ' (You)' : ''}</div>
-              <div className="id">ID {fid}{focus.max_pin ? ` • ${focus.max_pin}` : ''}</div>
-              <div style={{ display: 'flex', gap: 5, marginTop: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
-                <span className={`ll-tag ${st.cls}`} style={{ marginTop: 0 }}>{st.tag}</span>
-                <span className="ll-tag" style={{ marginTop: 0, background: '#E0F2FE', color: '#0369A1' }}>
-                  {formatNumber(directRefCount)} direct
-                </span>
-              </div>
-            </div>
-            {kids && kids.length > 0 && <div className="ll-vline" style={{ '--h': '18px' }} />}
-          </div>
-
-          {!kids && isLoading(fid) && <div style={{ padding: 24, color: COLORS.mu, fontSize: 13 }}>Loading downline...</div>}
-          {!kids && !isLoading(fid) && isFailed(fid) && (
-            <div style={{ padding: 20, textAlign: 'center' }}>
-              <div style={{ color: '#B91C1C', fontSize: 13, marginBottom: 10 }}>Could not load this downline.</div>
-              <button type="button" className="ll-btn p" onClick={() => retry(fid)}>Try again</button>
-            </div>
-          )}
-          {kids && kids.length === 0 && (
-            <div style={{ marginTop: 14, border: '1px dashed #CBD5E1', borderRadius: 12, padding: '10px 16px', fontSize: 13, color: COLORS.mu }}>
-              {crawlRunning ? 'Your group is still updating...' : 'No downline enrolled yet'}
-            </div>
-          )}
-
-          {shownKids.length > 0 && (
-            <div className="ll-row">
-              {leftMode && upW / 2 > slot / 2 && (
-                <div className="ll-spine" style={{ left: slot / 2, width: upW / 2 - slot / 2 }} />
-              )}
-              {shownKids.map((k, i) => (
-                <Subtree key={nid(k)} node={k} chain={[k]} index={i} count={shownKids.length}
-                  level={1} plan={plan} getKids={getKids} onPick={onPick} />
-              ))}
-            </div>
-          )}
-
-          {kids && kids.length > visible && (
-            <button type="button" className="ll-btn" style={{ marginTop: 16 }} onClick={() => setVisible((v) => v + TREE_PAGE)}>
-              Show more ({formatNumber(kids.length - visible)} left)
-            </button>
-          )}
-        </div>
-      </div>
-
-      {trail.length > 1 && <DepthRail trail={trail} idx={idx} onChange={setIdx} />}
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // Connect screen
 // ---------------------------------------------------------------------------
 function ConnectScreen({ canClose, onClose, loginId, setLoginId, password, setPassword, formError, isConnecting, onConnect, subtitle }) {
@@ -824,29 +432,18 @@ export default function LifelinesPage() {
 
   const [overview, setOverview] = useState(null);
   const [activeTab, setActiveTab] = useState('overview');
+  const [treeRefreshToken, setTreeRefreshToken] = useState(0);
 
-  // Tree navigation + isolated member tree root
-  const [nav, setNav] = useState({ path: [], idx: 0 });
-  const [scopedTreeRoot, setScopedTreeRoot] = useState(null);
-  const [treeReturnTab, setTreeReturnTab] = useState('overview');
-  const [, setVer] = useState(0);
-  const [search, setSearch] = useState('');
-  const [searchResults, setSearchResults] = useState([]);
-  const [searching, setSearching] = useState(false);
-
-  // Member Drawer
   const [selectedMember, setSelectedMember] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [joiningLegTab, setJoiningLegTab] = useState('all');
   const [historyMonthFilter, setHistoryMonthFilter] = useState('all');
 
-  // Shared Month & Year state
   const [selectedYear, setSelectedYear] = useState(currentYearStr);
   const [selectedMonth, setSelectedMonth] = useState(currentMonthStr);
   const monthKey = `${selectedYear}${selectedMonth}`;
   const isViewingPastMonth = monthKey !== currentMonthKey;
 
-  // Active Purchasers Drawer state
   const [purchasersOpen, setPurchasersOpen] = useState(false);
   const [purchasersLeg, setPurchasersLeg] = useState('all');
   const [purchasersSearch, setPurchasersSearch] = useState('');
@@ -870,16 +467,14 @@ export default function LifelinesPage() {
   const activeIdRef = useRef(activeBuyerId);
   const monthKeyRef = useRef(monthKey);
   const isPastMonthRef = useRef(isViewingPastMonth);
-  const scopedTreeRootRef = useRef(scopedTreeRoot);
   const purchasersOpenRef = useRef(purchasersOpen);
   const purchasersReqRef = useRef(0);
-  const searchReqRef = useRef(0);
+  const overviewInflightRef = useRef(new Map());
+  const overviewCacheRef = useRef(new Map());
   const loadedPurchasersKeyRef = useRef('');
   const lastCompleteRef = useRef(0);
-  const kidsRef = useRef(new Map());
-  const inflightRef = useRef(new Map());
-  const failedRef = useRef(new Set());
-  const bumpTimerRef = useRef(null);
+  const lastRefreshAtRef = useRef(0);
+  const profileInflightRef = useRef(new Set());
   const visitedRef = useRef({});
   const pullRef = useRef({ x: 0, y: 0, active: false, val: 0 });
   const refreshFnRef = useRef(null);
@@ -887,7 +482,6 @@ export default function LifelinesPage() {
 
   useEffect(() => { activeIdRef.current = activeBuyerId; }, [activeBuyerId]);
   useEffect(() => { monthKeyRef.current = monthKey; isPastMonthRef.current = isViewingPastMonth; }, [monthKey, isViewingPastMonth]);
-  useEffect(() => { scopedTreeRootRef.current = scopedTreeRoot; }, [scopedTreeRoot]);
   useEffect(() => { purchasersOpenRef.current = purchasersOpen; }, [purchasersOpen]);
 
   const handleSessionExpired = useCallback(() => {
@@ -897,59 +491,13 @@ export default function LifelinesPage() {
     setShowSyncModal(true);
   }, []);
 
-  const scheduleRender = useCallback(() => {
-    if (bumpTimerRef.current) return;
-    bumpTimerRef.current = setTimeout(() => { bumpTimerRef.current = null; setVer((v) => v + 1); }, 60);
-  }, []);
-  useEffect(() => () => clearTimeout(bumpTimerRef.current), []);
-
-  const getKids = useCallback((id) => kidsRef.current.get(String(id)), []);
-  const isLoading = useCallback((id) => inflightRef.current.has(String(id)), []);
-  const isFailed = useCallback((id) => failedRef.current.has(String(id)), []);
-
-  const ensureKids = useCallback((parentId) => {
-    const pid = String(parentId);
-    if (!pid || !activeIdRef.current) return Promise.resolve(null);
-    if (kidsRef.current.has(pid)) return Promise.resolve(kidsRef.current.get(pid));
-    if (inflightRef.current.has(pid)) return inflightRef.current.get(pid);
-    const sid = sessionRef.current;
-    const reqMonthKey = monthKeyRef.current;
-    const reqIsPast = isPastMonthRef.current;
-    failedRef.current.delete(pid);
-    const p = limitTreeCalls(() => fetchChildrenForMonth(activeIdRef.current, pid, reqMonthKey, reqIsPast))
-      .then((json) => {
-        if (sid !== sessionRef.current || reqMonthKey !== monthKeyRef.current) return null;
-        if (json?.success && Array.isArray(json.data)) { kidsRef.current.set(pid, json.data); return json.data; }
-        failedRef.current.add(pid);
-        return null;
-      })
-      .catch(() => { if (sid === sessionRef.current) failedRef.current.add(pid); return null; })
-      .finally(() => {
-        inflightRef.current.delete(pid);
-        if (sid === sessionRef.current) scheduleRender();
-      });
-    inflightRef.current.set(pid, p);
-    scheduleRender();
-    return p;
-  }, [scheduleRender]);
-
-  const retryKids = useCallback((id) => { failedRef.current.delete(String(id)); ensureKids(id); }, [ensureKids]);
-
-  const clearTreeCache = useCallback(() => {
-    kidsRef.current = new Map();
-    inflightRef.current = new Map();
-    failedRef.current = new Set();
-    scheduleRender();
-  }, [scheduleRender]);
-
   const resetSessionState = useCallback(() => {
     sessionRef.current += 1;
-    searchReqRef.current += 1;
+    profileInflightRef.current.clear();
+    overviewInflightRef.current.clear();
+    overviewCacheRef.current.clear();
     visitedRef.current = {};
     loadedPurchasersKeyRef.current = '';
-    kidsRef.current = new Map();
-    inflightRef.current = new Map();
-    failedRef.current = new Set();
     setOverview(null);
     setPurchasersPayload({
       rootLegs: [],
@@ -961,55 +509,86 @@ export default function LifelinesPage() {
       hasSnapshotData: true
     });
     setPurchasersOpen(false);
-    setNav({ path: [], idx: 0 });
-    setScopedTreeRoot(null);
     setSelectedMember(null);
     setDrawerOpen(false);
-    setSearch('');
-    setSearchResults([]);
-    setSearching(false);
     setSyncing(false);
     setLoadError('');
     setActiveBuyerId('');
   }, []);
 
-  const loadOverview = useCallback(async (id, mKey, isPast, sid) => {
-    try {
-      const json = await fetchOverviewForMonth(id, mKey, isPast);
-      if (sid !== sessionRef.current) return;
-      if (json?.success && json.data) {
-        setOverview(json.data);
-        if (!isPast && json.data?.crawl?.running) setSyncing(true);
-      } else {
-        setOverview(null);
-      }
-    } catch (e) {
-      if (sid === sessionRef.current) {
-        setOverview(null);
-        if (e.status === 401) {
-          handleSessionExpired();
-        } else if (e.status !== 429) {
-          setLoadError('Could not load your latest data. Pull down to try again.');
+  const loadOverview = useCallback(async (id, mKey, isPast, sid, { force = false } = {}) => {
+    const cacheKey = `${id}:${mKey}:${isPast ? 1 : 0}`;
+    if (!force) {
+      const cached = overviewCacheRef.current.get(cacheKey);
+      if (cached && Date.now() - cached.at < OVERVIEW_CACHE_TTL_MS) {
+        if (sid === sessionRef.current) {
+          setOverview(cached.data);
+          if (!isPast && cached.data?.crawl?.running) setSyncing(true);
         }
+        return;
+      }
+      const existingPromise = overviewInflightRef.current.get(cacheKey);
+      if (existingPromise) {
+        await existingPromise;
+        return;
       }
     }
+
+    const reqPromise = (async () => {
+      try {
+        const json = await fetchOverviewForMonth(id, mKey, isPast);
+        if (sid !== sessionRef.current) return;
+        if (json?.success && json.data) {
+          overviewCacheRef.current.set(cacheKey, { at: Date.now(), data: json.data });
+          setOverview(json.data);
+          if (!isPast && json.data?.crawl?.running) setSyncing(true);
+        } else {
+          setOverview(null);
+        }
+      } catch (e) {
+        if (sid === sessionRef.current) {
+          setOverview(null);
+          if (e.status === 401) {
+            handleSessionExpired();
+          } else if (e.status !== 429) {
+            setLoadError('Could not load your latest data. Pull down to try again.');
+          }
+        }
+      } finally {
+        if (overviewInflightRef.current.get(cacheKey) === reqPromise) {
+          overviewInflightRef.current.delete(cacheKey);
+        }
+      }
+    })();
+
+    overviewInflightRef.current.set(cacheKey, reqPromise);
+    await reqPromise;
   }, [handleSessionExpired]);
 
-  const loadPurchasers = useCallback(async (id, mKey, sid) => {
+  const loadPurchasers = useCallback(async (id, mKey, sid, { force = false } = {}) => {
+    const cacheKey = `${id}:${mKey}`;
+    if (!force && loadedPurchasersKeyRef.current === cacheKey) return;
     const rid = ++purchasersReqRef.current;
-    loadedPurchasersKeyRef.current = `${id}:${mKey}`;
+    loadedPurchasersKeyRef.current = cacheKey;
     setPurchasersLoading(true);
     try {
       const json = await fetchActivePurchasersForMonth(id, mKey);
       if (sid !== sessionRef.current || rid !== purchasersReqRef.current) return;
       if (json?.success) {
+        const cleanData = (Array.isArray(json.data) ? json.data : []).filter((p) => !isTerminatedItem(p));
+        const cleanByLeg = {};
+        if (json.byLeg && typeof json.byLeg === 'object') {
+          Object.keys(json.byLeg).forEach((k) => {
+            cleanByLeg[k] = (Array.isArray(json.byLeg[k]) ? json.byLeg[k] : []).filter((p) => !isTerminatedItem(p));
+          });
+        }
         setPurchasersPayload({
           rootLegs: Array.isArray(json.rootLegs) ? json.rootLegs : [],
-          byLeg: json.byLeg && typeof json.byLeg === 'object' ? json.byLeg : {},
-          data: Array.isArray(json.data) ? json.data : [],
+          byLeg: cleanByLeg,
+          data: cleanData,
           totalActivePurchasers: Number(json.totalActivePurchasers || 0),
           selfPurchased: Boolean(json.selfPurchased),
-          selfPurchaser: json.selfPurchaser || null,
+          selfPurchaser: json.selfPurchaser && !isTerminatedItem(json.selfPurchaser) ? json.selfPurchaser : null,
           hasSnapshotData: json.hasSnapshotData !== false
         });
       } else {
@@ -1017,6 +596,7 @@ export default function LifelinesPage() {
       }
     } catch (e) {
       if (sid === sessionRef.current && rid === purchasersReqRef.current) {
+        loadedPurchasersKeyRef.current = '';
         setPurchasersPayload((prev) => ({ ...prev, rootLegs: [], byLeg: {}, data: [] }));
         if (e.status === 401) handleSessionExpired();
       }
@@ -1031,10 +611,10 @@ export default function LifelinesPage() {
     setPurchasersOpen(true);
     const id = activeIdRef.current;
     const mKey = monthKeyRef.current;
-    if (id && loadedPurchasersKeyRef.current !== `${id}:${mKey}`) {
+    if (id && !purchasersLoading) {
       loadPurchasers(id, mKey, sessionRef.current);
     }
-  }, [loadPurchasers]);
+  }, [loadPurchasers, purchasersLoading]);
 
   const verifyLiveOnVisit = useCallback(async (id, sid) => {
     try {
@@ -1066,7 +646,7 @@ export default function LifelinesPage() {
     setLoadError('');
     setBooting(true);
     loadedPurchasersKeyRef.current = '';
-    clearTreeCache();
+    overviewCacheRef.current.clear();
 
     try {
       if (!skipLiveCheck && !isPast) {
@@ -1077,15 +657,15 @@ export default function LifelinesPage() {
           return;
         }
       }
-      await loadOverview(id, mKey, isPast, sid);
+      await loadOverview(id, mKey, isPast, sid, { force: true });
       if (sid !== sessionRef.current) return;
       if (purchasersOpenRef.current) {
-        loadPurchasers(id, mKey, sid);
+        loadPurchasers(id, mKey, sid, { force: true });
       }
     } finally {
       if (sid === sessionRef.current) setBooting(false);
     }
-  }, [loadOverview, loadPurchasers, clearTreeCache, verifyLiveOnVisit]);
+  }, [loadOverview, loadPurchasers, verifyLiveOnVisit]);
 
   useEffect(() => {
     if (initialId) loadAll(initialId); else setShowSyncModal(true);
@@ -1098,28 +678,18 @@ export default function LifelinesPage() {
     if (!id) return;
     const sid = sessionRef.current;
     loadedPurchasersKeyRef.current = '';
-    clearTreeCache();
     loadOverview(id, monthKey, isViewingPastMonth, sid);
     if (purchasersOpenRef.current) {
-      loadPurchasers(id, monthKey, sid);
+      loadPurchasers(id, monthKey, sid, { force: true });
     }
-    const curScoped = scopedTreeRootRef.current;
-    if (curScoped) {
-      fetchMemberProfileForMonth(id, nid(curScoped), monthKey, isViewingPastMonth)
-        .then((json) => {
-          if (sid === sessionRef.current && json?.success && json.data) {
-            setScopedTreeRoot((prev) => (prev && nid(prev) === nid(curScoped) ? { ...prev, ...json.data } : prev));
-          }
-        })
-        .catch(() => {});
-    }
-  }, [monthKey, isViewingPastMonth, clearTreeCache, loadOverview, loadPurchasers]);
+  }, [monthKey, isViewingPastMonth, loadOverview, loadPurchasers]);
 
   const handleSyncComplete = useCallback(() => {
     const now = Date.now();
     if (now - lastCompleteRef.current < 3000) return;
     lastCompleteRef.current = now;
     setSyncing(false);
+    setTreeRefreshToken((t) => t + 1);
     if (activeIdRef.current) loadAll(activeIdRef.current, { skipLiveCheck: true });
   }, [loadAll]);
 
@@ -1130,40 +700,14 @@ export default function LifelinesPage() {
       if (!evt || String(evt.rootBuyerId) !== String(activeBuyerId)) return;
       setNoticeType('ok');
       setNotice(`New joining detected: ${evt.name || `ID ${evt.buyer_id}`} (ID ${evt.buyer_id})`);
-      clearTreeCache();
+      overviewCacheRef.current.clear();
+      setTreeRefreshToken((t) => t + 1);
     };
     socket.on('tree:new-joining', onNewJoining);
     return () => {
       if (socket.off) socket.off('tree:new-joining', onNewJoining);
     };
-  }, [activeBuyerId, clearTreeCache]);
-
-  // Debounced Search (>= 2 chars)
-  useEffect(() => {
-    const q = search.trim();
-    if (q.length < 2 || !activeBuyerId) {
-      searchReqRef.current += 1;
-      setSearchResults([]);
-      setSearching(false);
-      return undefined;
-    }
-    const sid = sessionRef.current;
-    const reqId = ++searchReqRef.current;
-    const timer = setTimeout(async () => {
-      setSearching(true);
-      try {
-        const json = await searchLifelinesForMonth(activeBuyerId, q, monthKey, isViewingPastMonth);
-        if (sid !== sessionRef.current || reqId !== searchReqRef.current) return;
-        const list = Array.isArray(json?.data) ? json.data : json?.data?.results || [];
-        setSearchResults(list.slice(0, 25));
-      } catch (e) {
-        if (sid === sessionRef.current && reqId === searchReqRef.current) setSearchResults([]);
-      } finally {
-        if (sid === sessionRef.current && reqId === searchReqRef.current) setSearching(false);
-      }
-    }, 350);
-    return () => clearTimeout(timer);
-  }, [search, activeBuyerId, monthKey, isViewingPastMonth]);
+  }, [activeBuyerId]);
 
   useEffect(() => {
     if (!drawerOpen && !purchasersOpen) return undefined;
@@ -1184,11 +728,11 @@ export default function LifelinesPage() {
   }, [notice]);
 
   useEffect(() => {
-    if (activeTab !== 'tree' && !showSyncModal) return undefined;
+    if (!showSyncModal) return undefined;
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => { document.body.style.overflow = prev; };
-  }, [activeTab, showSyncModal]);
+  }, [showSyncModal]);
 
   useEffect(() => {
     if (!activeBuyerId || visitedRef.current[activeTab]) { setGate(false); return undefined; }
@@ -1198,16 +742,24 @@ export default function LifelinesPage() {
   }, [activeTab, activeBuyerId]);
 
   const doRefresh = useCallback(async () => {
-    if (!activeIdRef.current) return;
+    if (!activeIdRef.current || refreshing) return;
+    const now = Date.now();
+    if (now - lastRefreshAtRef.current < REFRESH_COOLDOWN_MS) return;
+    lastRefreshAtRef.current = now;
     setRefreshing(true);
-    try { await loadAll(activeIdRef.current); } finally { setTimeout(() => setRefreshing(false), 500); }
-  }, [loadAll]);
+    try {
+      setTreeRefreshToken((t) => t + 1);
+      await loadAll(activeIdRef.current);
+    } finally {
+      setTimeout(() => setRefreshing(false), 500);
+    }
+  }, [loadAll, refreshing]);
   useEffect(() => { refreshFnRef.current = doRefresh; }, [doRefresh]);
 
   useEffect(() => {
     const p = pullRef.current;
     const onStart = (e) => {
-      const blocked = window.scrollY > 0 || document.body.style.overflow === 'hidden' || e.target.closest?.('.ll-ov,.ll-tw');
+      const blocked = window.scrollY > 0 || document.body.style.overflow === 'hidden' || e.target.closest?.('.ll-ov,.ll-tw,.tdt');
       p.active = !blocked;
       if (p.active) {
         p.x = e.touches[0].clientX;
@@ -1324,6 +876,9 @@ export default function LifelinesPage() {
   const openMemberDetails = useCallback(async (node) => {
     const memberId = nid(node);
     if (!memberId || !activeIdRef.current) return;
+    const inflightKey = `${memberId}:${monthKeyRef.current}`;
+    if (profileInflightRef.current.has(inflightKey)) return;
+    profileInflightRef.current.add(inflightKey);
     const sid = sessionRef.current;
     try {
       const json = await fetchMemberProfileForMonth(
@@ -1344,26 +899,9 @@ export default function LifelinesPage() {
         setNoticeType('error');
         setNotice(e.message || 'Could not open member profile.');
       }
+    } finally {
+      profileInflightRef.current.delete(inflightKey);
     }
-  }, []);
-
-  const openMemberTree = useCallback((memberNode, returnTab = 'builders') => {
-    if (!memberNode) return;
-    setDrawerOpen(false);
-    setPurchasersOpen(false);
-    setScopedTreeRoot({
-      buyer_id: memberNode.buyer_id ?? memberNode.id,
-      name: memberNode.name || `Associate #${nid(memberNode)}`,
-      photo_url: memberNode.photo_url || null,
-      max_pin: memberNode.max_pin || memberNode.highest_pin || null,
-      curr_pin: memberNode.curr_pin || null,
-      self_pv: Number(memberNode.self_pv ?? memberNode.current_pv ?? 0),
-      children_count: Number(memberNode.children_count ?? memberNode.direct_referrals ?? 0),
-      status: Number(memberNode.status ?? 1)
-    });
-    setNav({ path: [], idx: 0 });
-    setTreeReturnTab(returnTab);
-    setActiveTab('tree');
   }, []);
 
   const resetToLiveMonth = useCallback(() => {
@@ -1387,38 +925,14 @@ export default function LifelinesPage() {
   const showLoader = Boolean(activeBuyerId) && (gate || booting);
   const activePct = Math.round((activeCount / Math.max(1, activeCount + inactiveCount + terminatedCount)) * 100);
 
-  const rootNode = useMemo(() => ({
-    buyer_id: activeBuyerId,
+  const rootInfo = useMemo(() => ({
     name: rootIdentity.name || `Leader #${activeBuyerId}`,
     photo_url: photoUrl,
     max_pin: rootIdentity.max_pin || rootIdentity.highest_pin,
     curr_pin: rootIdentity.curr_pin,
     self_pv: selfPurchasePv,
-    children_count: directLegs.length,
-    status: 1
+    children_count: directLegs.length
   }), [activeBuyerId, rootIdentity.name, rootIdentity.max_pin, rootIdentity.highest_pin, rootIdentity.curr_pin, photoUrl, selfPurchasePv, directLegs.length]);
-
-  const effectiveTreeRoot = scopedTreeRoot || rootNode;
-  const trail = useMemo(() => [effectiveTreeRoot, ...nav.path], [effectiveTreeRoot, nav.path]);
-
-  const pushNodes = useCallback((nodes) => {
-    setNav((n) => ({ path: n.path.slice(0, n.idx).concat(nodes), idx: n.idx + nodes.length }));
-  }, []);
-  const setIdx = useCallback((i) => setNav((n) => (n.idx === i ? n : { ...n, idx: i })), []);
-
-  const openLeg = (leg) => {
-    const headId = leg.head_id || leg.buyer_id;
-    setScopedTreeRoot(null);
-    setTreeReturnTab('overview');
-    if (!headId) { setActiveTab('tree'); return; }
-    setNav({ path: [{ buyer_id: headId, name: leg.head_name || leg.name, status: leg.status ?? 1, self_pv: 0, children_count: leg.total_members || 0 }], idx: 1 });
-    setActiveTab('tree');
-  };
-
-  const pickSearchResult = useCallback((r) => {
-    setSearch(''); setSearchResults([]);
-    openMemberDetails(r);
-  }, [openMemberDetails]);
 
   const activePurchasersByLeg = useMemo(() => {
     if (Array.isArray(ovData.active_purchasers_by_leg) && ovData.active_purchasers_by_leg.length > 0) {
@@ -1556,6 +1070,14 @@ export default function LifelinesPage() {
 
   const years = useMemo(() => Array.from({ length: 5 }, (_, i) => String(new Date().getFullYear() - i)), []);
 
+  const handleMonthChange = useCallback((nextKey) => {
+    const clean = String(nextKey || '').replace(/\D/g, '');
+    if (/^\d{6}$/.test(clean)) {
+      setSelectedYear(clean.slice(0, 4));
+      setSelectedMonth(clean.slice(4, 6));
+    }
+  }, []);
+
   return (
     <div className="ll">
       {(pull > 6 || refreshing) && (
@@ -1595,7 +1117,7 @@ export default function LifelinesPage() {
               </div>
             </div>
             <div className="ll-acts">
-              <button type="button" className="ll-btn gold" disabled={!activeBuyerId} title="Sign in again to fetch your latest live data"
+              <button type="button" className="ll-btn gold" disabled={!activeBuyerId || isConnecting} title="Sign in again to fetch your latest live data"
                 onClick={() => { setLoginId(activeBuyerId); setFormError(''); setModalSubtitle(''); setShowSyncModal(true); }}>
                 <RefreshCw size={16} /><span>Update Live Data</span>
               </button>
@@ -1616,10 +1138,7 @@ export default function LifelinesPage() {
             <button key={tab.key} type="button" role="tab" aria-selected={activeTab === tab.key}
               className={`ll-tab${activeTab === tab.key ? ' on' : ''}`}
               onClick={() => {
-                if (tab.key === 'tree') {
-                  setScopedTreeRoot(null);
-                  setTreeReturnTab('overview');
-                }
+                if (activeTab === tab.key) return;
                 setActiveTab(tab.key);
               }}>
               {tab.icon}<span>{tab.label}</span>
@@ -1752,7 +1271,7 @@ export default function LifelinesPage() {
                   <h3>Your direct legs</h3>
                   <p>Total PV of each leg. Tap a leg to open it in Your Group.</p>
                 </div>
-                <button type="button" className="ll-btn" onClick={() => { setScopedTreeRoot(null); setNav({ path: [], idx: 0 }); setTreeReturnTab('overview'); setActiveTab('tree'); }}>
+                <button type="button" className="ll-btn" onClick={() => setActiveTab('tree')}>
                   <span>Open Your Group</span><ArrowUpRight size={15} />
                 </button>
               </div>
@@ -1763,7 +1282,7 @@ export default function LifelinesPage() {
                   const legPv = leg.total_leg_subtree_pv ?? leg.pv ?? 0;
                   const legAmt = leg.total_leg_repurchase_amt ?? leg.repurchase_amt ?? 0;
                   return (
-                    <button type="button" key={headId || i} className="ll-leg" onClick={() => openLeg(leg)}>
+                    <button type="button" key={headId || i} className="ll-leg" onClick={() => setActiveTab('tree')}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: '1 1 170px' }}>
                         <Avatar name={leg.head_name || leg.name} id={headId} photoUrl={leg.photo_url} color={COLORS.green} size={42} fontSize={14} />
                         <div style={{ minWidth: 0 }}>
@@ -1809,7 +1328,6 @@ export default function LifelinesPage() {
             setSelectedMonth={setSelectedMonth}
             years={years}
             colors={COLORS}
-            onOpenTree={openMemberTree}
             onOpenProfile={openMemberDetails}
             onSessionExpired={handleSessionExpired}
           />
@@ -1836,51 +1354,23 @@ export default function LifelinesPage() {
             onSessionExpired={handleSessionExpired}
           />
         )}
-      </div>
 
-      {/* YOUR GROUP (full screen) */}
-      {activeTab === 'tree' && showLoader && (
-        <div className="ll-tree">
-          <div className="ll-tbar">
-            <button type="button" className="ll-btn ic" onClick={() => { setScopedTreeRoot(null); setActiveTab(treeReturnTab || 'overview'); }} aria-label="Back"><ArrowLeft size={18} /></button>
-            <h2>Your Group</h2>
-          </div>
-          <LiveLoader full note="Loading your complete group" />
-        </div>
-      )}
-      {activeTab === 'tree' && activeBuyerId && !showLoader && (
-        <TreeScreen
-          trail={trail}
-          idx={Math.min(nav.idx, trail.length - 1)}
-          setIdx={setIdx}
-          onPush={pushNodes}
-          getKids={getKids}
-          ensureKids={ensureKids}
-          retry={retryKids}
-          isLoading={isLoading}
-          isFailed={isFailed}
-          crawlRunning={crawlRunning}
-          onClose={() => { setScopedTreeRoot(null); setActiveTab(treeReturnTab || 'overview'); }}
-          onProfile={openMemberDetails}
-          search={search}
-          setSearch={setSearch}
-          results={searchResults}
-          searching={searching}
-          onPickResult={pickSearchResult}
-          scopedTreeRoot={scopedTreeRoot}
-          onResetScopedTree={() => { setScopedTreeRoot(null); setNav({ path: [], idx: 0 }); }}
-          selectedYear={selectedYear}
-          setSelectedYear={setSelectedYear}
-          selectedMonth={selectedMonth}
-          setSelectedMonth={setSelectedMonth}
-          years={years}
-          isViewingPastMonth={isViewingPastMonth}
-          monthKey={monthKey}
-        />
-      )}
-      {activeTab === 'tree' && !activeBuyerId && (
-        <div className="ll-wrap"><div className="ll-card ll-empty">Connect your account to open Your Group.</div></div>
-      )}
+        {activeTab === 'tree' && activeBuyerId && TeamTree && (
+          <TeamTree
+            buyerId={String(activeBuyerId)}
+            rootInfo={rootInfo}
+            monthKey={monthKey}
+            onMonthChange={handleMonthChange}
+            crawlRunning={crawlRunning}
+            refreshToken={treeRefreshToken}
+            onClose={() => setActiveTab('overview')}
+            onUnauthorized={handleSessionExpired}
+          />
+        )}
+        {activeTab === 'tree' && !activeBuyerId && (
+          <div className="ll-card ll-empty">Connect your account to open Your Group.</div>
+        )}
+      </div>
 
       {/* ACTIVE PURCHASERS DRAWER */}
       {purchasersOpen && (
@@ -2005,14 +1495,6 @@ export default function LifelinesPage() {
                             <MessageCircle size={14} />
                           </a>
                         )}
-                        <button
-                          type="button"
-                          className="ll-btn"
-                          style={{ height: 32, padding: '0 9px', fontSize: 11.5 }}
-                          onClick={() => openMemberTree(p, 'overview')}
-                        >
-                          <TreePine size={13} /><span>Tree</span>
-                        </button>
                       </div>
                     </div>
                   );
@@ -2038,24 +1520,16 @@ export default function LifelinesPage() {
 
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', marginBottom: 14 }}>
               <Avatar name={selectedMember.name} id={selectedMember.buyer_id} photoUrl={selectedMember.photo_url}
-                color={Number(selectedMember.status) === 0 ? COLORS.red : Number(selectedMember.self_pv) > 0 ? COLORS.green : COLORS.slate} size={68} fontSize={21} />
+                color={isTerminatedItem(selectedMember) ? COLORS.red : Number(selectedMember.self_pv) > 0 ? COLORS.green : COLORS.slate} size={68} fontSize={21} />
               <div style={{ fontSize: 18, fontWeight: 800, marginTop: 8 }}>{selectedMember.name}</div>
               <div style={{ fontSize: 12.5, color: COLORS.mu, marginTop: 2 }}>Buyer ID {selectedMember.buyer_id}</div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'center', marginTop: 8 }}>
                 {selectedMember.leg_type && <span className="ll-chip t">{selectedMember.leg_type}</span>}
-                <span className={`ll-chip ${Number(selectedMember.status) === 0 ? 'r' : 'g'}`}>
-                  {Number(selectedMember.status) === 0 ? 'Terminated' : `KYC ${formatKyc(selectedMember.kyc_status)}`}
+                <span className={`ll-chip ${isTerminatedItem(selectedMember) ? 'r' : 'g'}`}>
+                  {isTerminatedItem(selectedMember) ? 'Terminated' : `KYC ${formatKyc(selectedMember.kyc_status)}`}
                 </span>
                 {isViewingPastMonth && <span className="ll-chip gold">{formatMonthKeyLabel(monthKey)}</span>}
               </div>
-              <button
-                type="button"
-                className="ll-btn p"
-                style={{ marginTop: 10, height: 36, padding: '0 16px', fontSize: 12.5 }}
-                onClick={() => openMemberTree(selectedMember, activeTab === 'tree' ? treeReturnTab : activeTab)}
-              >
-                <TreePine size={15} /><span>Open Only This Member&apos;s Tree</span>
-              </button>
             </div>
 
             <div className="ll-grid2" style={{ marginBottom: 12 }}>
