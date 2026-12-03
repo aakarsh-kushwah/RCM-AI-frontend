@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useMemo, memo, useCallback } from '
 import {
   Menu, Plus, Mic, MicOff, X, Calculator, AudioLines, Copy, Check, Sun, Moon,
   ArrowDown, ArrowUp, PanelLeftClose, RotateCcw, WifiOff, ImagePlus,
-  LayoutDashboard, Users, Sparkles, MessageSquareText, TrendingUp, Crown
+  LayoutDashboard, Crown, MapPin
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
@@ -24,7 +24,7 @@ import CalculatorWidget from './CalculatorWidget';
  *  - the answer is revealed progressively (adaptive speed, ~1-2s for any length) instead of popping in;
  *  - if the engine streams for real, the same row simply follows the growing text.
  *
- * Also handled: empty state with suggestions, offline, request error + retry, paste / drag-and-drop
+ * Also handled: clean empty state, SVG drawings, opt-in location sharing, offline, request error + retry, paste / drag-and-drop
  * images, tables / quotes / code (with copy), long text, calculator sheet, voice dictation,
  * saved theme, software keyboards, reduced motion.
  */
@@ -38,21 +38,10 @@ const MAX_IMAGE_MB = 15;
 
 /* The backend/hook sends an automatic greeting as the first message.
    Set to true to hide it so the chat opens clean. Best fix: start useChatEngine with []. */
-const HIDE_INITIAL_GREETING = false;
+const HIDE_INITIAL_GREETING = true;
 
 /* Older hook versions store image-only messages as this placeholder text. */
 const IMAGE_PLACEHOLDER = /^\s*(?:📷\s*)?Image Uploaded\s*$/i;
-
-const QUICK_ACTIONS = [
-  { id: 'calculator', label: 'Bonus Calculator', Icon: Calculator },
-];
-
-const SUGGESTIONS = [
-  { id: 'team', Icon: Users, title: 'Team summary', prompt: 'Meri team ka quick performance summary batao.' },
-  { id: 'bonus', Icon: Sparkles, title: 'Explain the bonus plan', prompt: 'Bonus plan ko simple bhasha mein samjhao.' },
-  { id: 'welcome', Icon: MessageSquareText, title: 'Welcome message', prompt: 'Naye member ke liye ek achha WhatsApp welcome message likho.' },
-  { id: 'grow', Icon: TrendingUp, title: 'Grow my business', prompt: 'Is mahine PV badhane ke 5 practical tips do.' },
-];
 
 /* What the "thinking" row says as the wait gets longer (seconds -> text). */
 const THINKING_STEPS = [
@@ -96,6 +85,33 @@ const renderTable = (rows) => {
   return `<div class="table-wrap"><table><thead><tr>${head.map((c, i) => cell('th', c, i)).join('')}</tr></thead><tbody>${body}</tbody></table></div>`;
 };
 
+const COMMAND_LANGS = ['bash', 'sh', 'shell', 'zsh', 'cmd', 'powershell', 'terminal', 'command'];
+const MESSAGE_LANGS = ['', 'text', 'txt', 'message', 'whatsapp'];
+
+const unescapeHtml = (value) =>
+  value.replace(/&(amp|lt|gt|quot|#39);/g, (_, k) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" }[k]));
+
+/**
+ * A drawing sent by the AI as ```svg. It is shown through <img> with a data URL, so scripts
+ * inside the SVG never run and it cannot load outside files or touch the page.
+ */
+const drawingBlock = (escapedSvg, closed, copyButton) => {
+  if (!closed) return '<div class="code-block draw-block"><div class="draw-wait">Drawing…</div></div>';
+
+  let svg = unescapeHtml(escapedSvg).trim();
+  if (!/xmlns=/.test(svg)) svg = svg.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  let url = '';
+  try { url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`; } catch (_) { /* broken characters */ }
+
+  return (
+    `<div class="code-block draw-block"><div class="code-head"><span>Drawing</span><span class="code-tools">` +
+    (url ? `<a class="code-copy" href="${url}" download="teamdekho-drawing.svg">Download</a>` : '') +
+    `${copyButton}</span></div>` +
+    (url ? `<img class="draw-img" src="${url}" alt="Drawing from the assistant"/>` : '') +
+    `<details><summary>Show code</summary><pre><code>${escapedSvg}</code></pre></details></div>`
+  );
+};
+
 /**
  * Minimal, XSS-safe markdown renderer.
  * Everything is escaped first; code is lifted into placeholders so no inline formatting ever touches it.
@@ -107,16 +123,26 @@ const formatText = (text) => {
 
   const blocks = [];
   const stash = (html) => `\u0000BLOCK${blocks.push(html) - 1}\u0000`;
-  const codeBlock = (lang, code) =>
-    stash(
-      `<div class="code-block"><div class="code-head"><span>${lang || 'code'}</span>` +
-      `<button type="button" class="code-copy" data-copy-code>Copy</button></div>` +
-      `<pre><code>${code.replace(/\n$/, '')}</code></pre></div>`
+  const codeBlock = (lang, code, closed) => {
+    const body = code.replace(/\n$/, '');
+    const kind = String(lang || '').toLowerCase();
+    const copyButton = '<button type="button" class="code-copy" data-copy-code>Copy</button>';
+
+    if (kind === 'svg' || (['', 'xml', 'html'].includes(kind) && /^\s*&lt;svg[\s&]/i.test(body))) {
+      return stash(drawingBlock(body, closed, copyButton));
+    }
+
+    const label = COMMAND_LANGS.includes(kind) ? 'Command' : MESSAGE_LANGS.includes(kind) ? 'Ready to send' : lang || 'Code';
+    const wrap = MESSAGE_LANGS.includes(kind) ? ' is-message' : '';
+    return stash(
+      `<div class="code-block${wrap}"><div class="code-head"><span>${label}</span>${copyButton}</div>` +
+      `<pre><code>${body}</code></pre></div>`
     );
+  };
 
   let safe = escapeHtml(text);
-  safe = safe.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (_, lang, code) => codeBlock(lang, code));
-  safe = safe.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*)$/, (_, lang, code) => codeBlock(lang, code)); // still streaming
+  safe = safe.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (_, lang, code) => codeBlock(lang, code, true));
+  safe = safe.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*)$/, (_, lang, code) => codeBlock(lang, code, false)); // still streaming
   safe = safe.replace(/`([^`\n]+)`/g, (_, code) => stash(`<code class="inline-code">${code}</code>`));
 
   const out = [];
@@ -170,7 +196,7 @@ const formatText = (text) => {
       quote.push(formatInline(quoted[1]));
     } else if (!trimmed) {
       flushAll();
-    } else if (/^\u0000BLOCK\d+\u0000$/.test(trimmed) && blocks[parseInt(trimmed.slice(6), 10)]?.startsWith('<div class="code-block"')) {
+    } else if (/^\u0000BLOCK\d+\u0000$/.test(trimmed) && blocks[parseInt(trimmed.slice(6), 10)]?.startsWith('<div class="code-block')) {
       flushAll();
       out.push(trimmed);
     } else {
@@ -290,7 +316,8 @@ const CopyButton = memo(function CopyButton({ text, className = '' }) {
 
 /** Assistant text: progressive reveal for a freshly arrived answer, instant for history. */
 const AssistantText = memo(function AssistantText({ content, animate, streaming }) {
-  const animating = animate && !prefersReducedMotion();
+  // answers with a drawing appear at once, so the picture does not flicker while text is revealed
+  const animating = animate && !prefersReducedMotion() && !/```svg|<svg/i.test(content);
   const [shown, setShown] = useState(() => (animating ? 0 : content.length));
   const shownRef = useRef(shown);
   const textRef = useRef(content);
@@ -464,6 +491,8 @@ const ChatWindow = () => {
   const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
   const [notice, setNotice] = useState('');
   const [dragging, setDragging] = useState(false);
+  const [place, setPlace] = useState(null); // { lat, lng } only after the user taps the pin
+  const [locating, setLocating] = useState(false);
 
   const rootRef = useRef(null);
   const scrollRef = useRef(null);
@@ -664,7 +693,7 @@ const ChatWindow = () => {
   /* ---- Edge-to-edge: page background + browser chrome colour ---- */
 
   useEffect(() => {
-    const color = theme === 'dark' ? '#0a0c14' : '#f6f7fc';
+    const color = theme === 'dark' ? '#111216' : '#f7f6f3';
     const html = document.documentElement;
     const body = document.body;
     const prev = { html: html.style.backgroundColor, body: body.style.backgroundColor, margin: body.style.margin };
@@ -833,6 +862,30 @@ const ChatWindow = () => {
     handleImageProcessing(Array.from(e.dataTransfer.files).find((f) => f.type && f.type.startsWith('image/')) || e.dataTransfer.files[0]);
   };
 
+  /* ---- Location: asked only on tap, sent only with the next message ---- */
+
+  const toggleLocation = useCallback(() => {
+    if (place) { setPlace(null); return; }
+    if (!navigator.geolocation) {
+      notify('Your browser does not support location.');
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        setPlace({ lat: coords.latitude.toFixed(4), lng: coords.longitude.toFixed(4) });
+        setLocating(false);
+      },
+      (error) => {
+        setLocating(false);
+        notify(error.code === 1
+          ? 'Location is blocked. Allow it in your browser settings.'
+          : "Couldn't get your location. Try again.");
+      },
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+    );
+  }, [place, notify]);
+
   /* ---- Textarea auto-grow ---- */
 
   useEffect(() => {
@@ -871,7 +924,12 @@ const ChatWindow = () => {
   }, [isLoading, user, online, notify, sendMessage]);
 
   const handleSend = () => {
-    if (submitMessage(input, selectedImage)) {
+    const pin = place
+      ? `📍 My location: ${place.lat}, ${place.lng} [Open map](https://maps.google.com/?q=${place.lat},${place.lng})`
+      : '';
+    const text = [input.trim(), pin].filter(Boolean).join('\n\n');
+    if (submitMessage(text, selectedImage)) {
+      setPlace(null);
       setInput('');
       setSelectedImage(null);
       setIsRemovingImage(false);
@@ -893,7 +951,7 @@ const ChatWindow = () => {
     }
   };
 
-  const hasDraft = input.trim().length > 0 || Boolean(selectedImage);
+  const hasDraft = input.trim().length > 0 || Boolean(selectedImage) || Boolean(place);
   const canSend = hasDraft && !isLoading && online;
 
   if (user && user.status !== 'premium') {
@@ -956,7 +1014,7 @@ const ChatWindow = () => {
         </div>
       </aside>
 
-      <main className="app-main">
+      <main className={`app-main${!hasMessages && !isLoading ? ' is-empty' : ''}`}>
         <header className="main-header">
           <div className="header-left">
             {!isSidebarOpen && (
@@ -997,33 +1055,11 @@ const ChatWindow = () => {
         <div className="chat-scroll-wrapper" ref={scrollRef} onScroll={handleScroll}>
           {!hasMessages && !isLoading ? (
             <div className="welcome-hero">
-              <div className="hero-mark"><BrandMark size={72} thinking /></div>
+              <BrandMark size={48} />
               <h1 className="hero-title">
                 <span className="hero-greet">{greeting},</span>{' '}
                 <span className="hero-name">{firstName}</span>
               </h1>
-              <h2 className="hero-subtitle">Team dekho, products dekho, AI se jaankari lo.</h2>
-
-              <div className="suggestions" role="group" aria-label="Suggestions">
-                {SUGGESTIONS.map(({ id, Icon, title, prompt }) => (
-                  <button key={id} type="button" className="suggestion-card" onClick={() => submitMessage(prompt, null)}>
-                    <span className="suggestion-icon"><Icon size={18} /></span>
-                    <span className="suggestion-text">
-                      <strong>{title}</strong>
-                      <small>{prompt}</small>
-                    </span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="quick-actions" role="group" aria-label="Quick actions">
-                {QUICK_ACTIONS.map(({ id, label, Icon }) => (
-                  <button key={id} type="button" className="quick-chip" onClick={() => handleQuickAction(id)}>
-                    <Icon size={16} />
-                    {label}
-                  </button>
-                ))}
-              </div>
             </div>
           ) : (
             <div className="message-list" ref={listRef}>
@@ -1070,6 +1106,12 @@ const ChatWindow = () => {
                 </div>
               )}
 
+              {place && (
+                <button type="button" className="loc-chip" onClick={() => setPlace(null)} aria-label="Remove location">
+                  <MapPin size={14} /> Location added <X size={13} />
+                </button>
+              )}
+
               <textarea
                 ref={textareaRef}
                 rows={1}
@@ -1090,6 +1132,18 @@ const ChatWindow = () => {
                   title="Attach an image"
                 >
                   <Plus size={20} />
+                </button>
+
+                <button
+                  type="button"
+                  className={`icon-btn loc-btn ${place ? 'is-on' : ''} ${locating ? 'is-locating' : ''}`}
+                  onClick={toggleLocation}
+                  disabled={locating}
+                  aria-label={place ? 'Remove location' : 'Share my location'}
+                  aria-pressed={Boolean(place)}
+                  title={place ? 'Remove location' : 'Share my location'}
+                >
+                  <MapPin size={18} />
                 </button>
 
                 <div className="input-actions">
