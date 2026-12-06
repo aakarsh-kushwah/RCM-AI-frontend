@@ -17,6 +17,7 @@ const {
   syncLifelines,
   logoutLifelines,
   getLifelinesOverview,
+  getActivePurchasers,
   getMemberFullProfile
 } = lifelinesApi;
 
@@ -124,14 +125,17 @@ async function callLiveCheck(buyerId) {
   return fetchLifelinesJson(`/lifelines/live-check/${encodeURIComponent(buyerId)}`);
 }
 
-async function fetchOverviewForMonth(buyerId, monthKey, isPastMonth) {
+async function fetchOverviewForMonth(buyerId, monthKey, isPastMonth, { forceRefresh = false } = {}) {
   if (!isPastMonth && typeof getLifelinesOverview === 'function') {
-    return getLifelinesOverview(buyerId);
+    return getLifelinesOverview(buyerId, { forceRefresh });
   }
   return fetchLifelinesJson(`/lifelines/overview/${encodeURIComponent(buyerId)}?monthKey=${encodeURIComponent(monthKey)}`);
 }
 
-async function fetchActivePurchasersForMonth(buyerId, monthKey) {
+async function fetchActivePurchasersForMonth(buyerId, monthKey, { forceRefresh = false } = {}) {
+  if (typeof getActivePurchasers === 'function') {
+    return getActivePurchasers(buyerId, { monthKey }, { forceRefresh });
+  }
   return fetchLifelinesJson(
     `/lifelines/active-purchasers/${encodeURIComponent(buyerId)}?monthKey=${encodeURIComponent(monthKey)}`
   );
@@ -470,6 +474,8 @@ export default function LifelinesPage() {
   const monthKeyRef = useRef(monthKey);
   const isPastMonthRef = useRef(isViewingPastMonth);
   const purchasersOpenRef = useRef(purchasersOpen);
+  const purchasersPayloadRef = useRef(purchasersPayload);
+  const refreshingRef = useRef(refreshing);
   const purchasersReqRef = useRef(0);
   const purchasersInflightRef = useRef(new Map());
   const overviewInflightRef = useRef(new Map());
@@ -486,6 +492,8 @@ export default function LifelinesPage() {
   useEffect(() => { activeIdRef.current = activeBuyerId; }, [activeBuyerId]);
   useEffect(() => { monthKeyRef.current = monthKey; isPastMonthRef.current = isViewingPastMonth; }, [monthKey, isViewingPastMonth]);
   useEffect(() => { purchasersOpenRef.current = purchasersOpen; }, [purchasersOpen]);
+  useEffect(() => { purchasersPayloadRef.current = purchasersPayload; }, [purchasersPayload]);
+  useEffect(() => { refreshingRef.current = refreshing; }, [refreshing]);
 
   const handleSessionExpired = useCallback(() => {
     const id = activeIdRef.current;
@@ -531,7 +539,7 @@ export default function LifelinesPage() {
 
     const reqPromise = (async () => {
       try {
-        const json = await fetchOverviewForMonth(id, mKey, isPast);
+        const json = await fetchOverviewForMonth(id, mKey, isPast, { forceRefresh: force });
         if (sid !== sessionRef.current) return null;
         if (json?.success && json.data) {
           overviewCacheRef.current.set(cacheKey, { at: Date.now(), data: json.data });
@@ -566,7 +574,7 @@ export default function LifelinesPage() {
     if (!id || !mKey) return null;
     const cacheKey = `${id}:${mKey}:${sid}`;
     if (!force && loadedPurchasersKeyRef.current === `${id}:${mKey}`) {
-      return purchasersPayload;
+      return purchasersPayloadRef.current;
     }
     if (!force && purchasersInflightRef.current.has(cacheKey)) {
       return purchasersInflightRef.current.get(cacheKey);
@@ -577,7 +585,7 @@ export default function LifelinesPage() {
 
     const reqPromise = (async () => {
       try {
-        const json = await fetchActivePurchasersForMonth(id, mKey);
+        const json = await fetchActivePurchasersForMonth(id, mKey, { forceRefresh: force });
         if (sid !== sessionRef.current || rid !== purchasersReqRef.current) return null;
         if (json?.success) {
           const cleanData = (Array.isArray(json.data) ? json.data : []).filter((p) => !isTerminatedItem(p));
@@ -636,7 +644,7 @@ export default function LifelinesPage() {
 
     purchasersInflightRef.current.set(cacheKey, reqPromise);
     return reqPromise;
-  }, [handleSessionExpired, purchasersPayload]);
+  }, [handleSessionExpired]);
 
   const openPurchasersModal = useCallback((initialLeg = 'all') => {
     setPurchasersLeg(initialLeg);
@@ -783,7 +791,7 @@ export default function LifelinesPage() {
   }, [activeTab, activeBuyerId]);
 
   const doRefresh = useCallback(async () => {
-    if (!activeIdRef.current || refreshing) return;
+    if (!activeIdRef.current || refreshingRef.current) return;
     const now = Date.now();
     if (now - lastRefreshAtRef.current < REFRESH_COOLDOWN_MS) return;
     lastRefreshAtRef.current = now;
@@ -794,7 +802,7 @@ export default function LifelinesPage() {
     } finally {
       setTimeout(() => setRefreshing(false), 500);
     }
-  }, [loadAll, refreshing]);
+  }, [loadAll]);
   useEffect(() => { refreshFnRef.current = doRefresh; }, [doRefresh]);
 
   useEffect(() => {

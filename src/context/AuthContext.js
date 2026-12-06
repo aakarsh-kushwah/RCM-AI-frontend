@@ -1,63 +1,155 @@
-import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  useRef,
+  useCallback,
+} from 'react';
 import axios from 'axios';
 import { googleLogout } from '@react-oauth/google';
 
-// API URL ko Environment Variable se lein (fallback to same-origin if unset)
 const API_URL = (process.env.REACT_APP_API_URL || '').replace(/\/+$/, '');
 const REFRESH_PATH = '/api/auth/refresh';
-const REFRESH_EARLY_MS = 60 * 1000; // refresh when < 60s of life is left
+const REFRESH_EARLY_MS = 60 * 1000;
+const PRESYNC_COOLDOWN_MS = 10 * 60 * 1000;
 
-// Configure global axios settings
+const STORAGE_KEYS = {
+  authToken: 'auth_token',
+  accessToken: 'accessToken',
+  refreshToken: 'refreshToken',
+  user: 'user',
+  lifelinesToken: 'lifelines_token',
+  legacyLifelinesToken: 'rcm_lifelines_token',
+  lifelinesBuyerId: 'lifelines_buyer_id',
+  activeBuyerId: 'rcm_active_buyer_id',
+  buyerId: 'rcm_buyer_id',
+  presyncPrefix: 'll_presync_',
+};
+
 axios.defaults.withCredentials = true;
 
-// Plain instance without interceptors: the refresh call can never loop into itself.
-const refreshClient = axios.create({ withCredentials: true, timeout: 15000 });
+// Dedicated client without interceptors so refresh calls never recurse.
+const refreshClient = axios.create({
+  withCredentials: true,
+  timeout: 15000,
+});
 
 // ---------------------------------------------------------------- helpers
-const getStoredToken = () =>
-  localStorage.getItem('auth_token') || localStorage.getItem('accessToken');
+const safeGetStorage = (storage, key) => {
+  try {
+    return storage.getItem(key);
+  } catch {
+    return null;
+  }
+};
 
-const hasSession = () => !!(localStorage.getItem('user') || getStoredToken());
+const safeSetStorage = (storage, key, value) => {
+  try {
+    storage.setItem(key, value);
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+};
+
+const safeRemoveStorage = (storage, key) => {
+  try {
+    storage.removeItem(key);
+  } catch {
+    // Ignore storage errors
+  }
+};
+
+const getStoredToken = () =>
+  safeGetStorage(localStorage, STORAGE_KEYS.authToken) ||
+  safeGetStorage(localStorage, STORAGE_KEYS.accessToken);
+
+const getStoredUser = () => {
+  const raw = safeGetStorage(localStorage, STORAGE_KEYS.user);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    safeRemoveStorage(localStorage, STORAGE_KEYS.user);
+    return null;
+  }
+};
+
+const hasSession = () => Boolean(getStoredUser() || getStoredToken());
 
 const storeToken = (token) => {
-  localStorage.setItem('auth_token', token);
-  localStorage.setItem('accessToken', token);
+  if (!token) return;
+  safeSetStorage(localStorage, STORAGE_KEYS.authToken, token);
+  safeSetStorage(localStorage, STORAGE_KEYS.accessToken, token);
   window.dispatchEvent(new CustomEvent('auth:token', { detail: token }));
 };
 
-// Single place that ends a session (only called when the server really rejected the refresh token).
-const endSession = () => {
-  const hadSession = hasSession();
-  ['auth_token', 'accessToken', 'refreshToken', 'user', 'lifelines_token', 'rcm_lifelines_token', 'lifelines_buyer_id'].forEach((k) =>
-    localStorage.removeItem(k)
-  );
+const clearSessionStorage = () => {
+  [
+    STORAGE_KEYS.authToken,
+    STORAGE_KEYS.accessToken,
+    STORAGE_KEYS.refreshToken,
+    STORAGE_KEYS.user,
+    STORAGE_KEYS.lifelinesToken,
+    STORAGE_KEYS.legacyLifelinesToken,
+    STORAGE_KEYS.lifelinesBuyerId,
+  ].forEach((k) => safeRemoveStorage(localStorage, k));
+
   try {
     Object.keys(sessionStorage).forEach((k) => {
-      if (k.startsWith('ll_presync_')) sessionStorage.removeItem(k);
+      if (k.startsWith(STORAGE_KEYS.presyncPrefix)) {
+        safeRemoveStorage(sessionStorage, k);
+      }
     });
-  } catch (e) { /* ignore */ }
-  window.dispatchEvent(new Event('auth:logout'));
-  if (hadSession && window.location.pathname !== '/login') {
-    window.location.href = '/login';
+  } catch {
+    // Ignore sessionStorage errors
+  }
+};
+
+let isEndingSession = false;
+
+const endSession = ({ redirect = true } = {}) => {
+  if (isEndingSession) return;
+  isEndingSession = true;
+
+  try {
+    const hadSession = hasSession();
+    clearSessionStorage();
+    window.dispatchEvent(new Event('auth:logout'));
+
+    if (
+      redirect &&
+      hadSession &&
+      typeof window !== 'undefined' &&
+      window.location.pathname !== '/login'
+    ) {
+      window.location.replace('/login');
+    }
+  } finally {
+    setTimeout(() => {
+      isEndingSession = false;
+    }, 500);
   }
 };
 
 const msUntilExpiry = (token) => {
+  if (!token || typeof token !== 'string') return Infinity;
   try {
-    const b64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-    const { exp } = JSON.parse(atob(b64));
-    return exp ? exp * 1000 - Date.now() : Infinity;
-  } catch (e) {
+    const parts = token.split('.');
+    if (parts.length < 2) return Infinity;
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = b64.padEnd(b64.length + ((4 - (b64.length % 4)) % 4), '=');
+    const { exp } = JSON.parse(atob(padded));
+    return typeof exp === 'number' ? exp * 1000 - Date.now() : Infinity;
+  } catch {
     return Infinity;
   }
 };
 
-// Only a real "refresh token rejected" answer may log the user out.
 const isAuthRejection = (err) => [401, 403].includes(err?.response?.status);
 
-// Never send our token to (or react to 401s from) third-party domains.
 const isApiRequest = (url = '') =>
-  !/^https?:\/\//i.test(url) || (!!API_URL && url.startsWith(API_URL));
+  !/^https?:\/\//i.test(url) || (Boolean(API_URL) && url.startsWith(API_URL));
 
 const isAuthUrl = (url = '') => url.includes('/api/auth/');
 
@@ -72,7 +164,9 @@ const runRefresh = async (staleToken) => {
 
   const res = await refreshClient.post(`${API_URL}${REFRESH_PATH}`);
   const token = res?.data?.accessToken || res?.data?.token;
-  if (!token) throw new Error('Refresh response had no access token');
+  if (!token) {
+    throw new Error('Refresh response had no access token');
+  }
   storeToken(token);
   return token;
 };
@@ -82,8 +176,9 @@ export const refreshAccessToken = () => {
     const stale = getStoredToken();
     const task =
       typeof navigator !== 'undefined' && navigator.locks?.request
-        ? navigator.locks.request('rcm-user-refresh', () => runRefresh(stale))
+        ? navigator.locks.request('platform-user-refresh', () => runRefresh(stale))
         : runRefresh(stale);
+
     refreshPromise = task.finally(() => {
       refreshPromise = null;
     });
@@ -92,86 +187,93 @@ export const refreshAccessToken = () => {
 };
 
 const refreshIfNeeded = async () => {
-  if (!localStorage.getItem('user')) return;
+  if (!getStoredUser()) return;
   const token = getStoredToken();
   if (token && msUntilExpiry(token) >= REFRESH_EARLY_MS) return;
+
   try {
     await refreshAccessToken();
   } catch (e) {
-    if (isAuthRejection(e)) endSession();
+    if (isAuthRejection(e)) {
+      endSession();
+    }
   }
 };
 
-// ---------------------------------------------------------------- request: attach token, refresh early if needed
-axios.interceptors.request.use(
-  async (config) => {
-    const url = config.url || '';
-    if (!isApiRequest(url) || isAuthUrl(url)) return config;
+// ---------------------------------------------------------------- axios interceptors
+let interceptorsInstalled = false;
 
-    let token = getStoredToken();
+const installAuthInterceptors = () => {
+  if (interceptorsInstalled) return;
+  interceptorsInstalled = true;
 
-    if (token && msUntilExpiry(token) < REFRESH_EARLY_MS) {
+  axios.interceptors.request.use(
+    async (config) => {
+      const url = config.url || '';
+      if (!isApiRequest(url) || isAuthUrl(url)) return config;
+
+      let token = getStoredToken();
+      if (token && msUntilExpiry(token) < REFRESH_EARLY_MS) {
+        try {
+          token = await refreshAccessToken();
+        } catch (e) {
+          if (isAuthRejection(e)) {
+            endSession();
+            return Promise.reject(e);
+          }
+          token = getStoredToken();
+        }
+      }
+
+      if (token) {
+        config.headers = config.headers || {};
+        if (!config.headers.Authorization) {
+          config.headers.Authorization = `Bearer ${token}`;
+        }
+      }
+      return config;
+    },
+    (error) => Promise.reject(error)
+  );
+
+  axios.interceptors.response.use(
+    (response) => response,
+    async (error) => {
+      const original = error?.config;
+      const status = error?.response?.status;
+
+      if (
+        status !== 401 ||
+        !original ||
+        original._retry ||
+        !isApiRequest(original.url || '') ||
+        isAuthUrl(original.url || '') ||
+        !hasSession()
+      ) {
+        return Promise.reject(error);
+      }
+
+      original._retry = true;
+
       try {
-        token = await refreshAccessToken();
+        const token = await refreshAccessToken();
+        original.headers = original.headers || {};
+        original.headers.Authorization = `Bearer ${token}`;
+        return axios(original);
       } catch (e) {
         if (isAuthRejection(e)) {
           endSession();
-          throw e;
         }
-        token = getStoredToken();
+        return Promise.reject(error);
       }
     }
+  );
+};
 
-    if (token) {
-      config.headers = config.headers || {};
-      config.headers.Authorization = `Bearer ${token}`;
-    }
-    return config;
-  },
-  (error) => Promise.reject(error)
-);
+installAuthInterceptors();
 
-// ---------------------------------------------------------------- response: on 401 refresh once, retry once
-axios.interceptors.response.use(
-  (response) => response,
-  async (error) => {
-    const original = error?.config;
-    const status = error?.response?.status;
-
-    if (
-      status !== 401 ||
-      !original ||
-      original._retry ||
-      !isApiRequest(original.url || '') ||
-      isAuthUrl(original.url || '') ||
-      !hasSession()
-    ) {
-      return Promise.reject(error);
-    }
-    original._retry = true;
-
-    try {
-      const token = await refreshAccessToken();
-      original.headers = original.headers || {};
-      original.headers.Authorization = `Bearer ${token}`;
-      return axios(original);
-    } catch (e) {
-      if (isAuthRejection(e)) endSession();
-      return Promise.reject(error);
-    }
-  }
-);
-
-// ---------------------------------------------------------------- keep idle / background tabs fresh
-if (typeof window !== 'undefined') {
-  setInterval(refreshIfNeeded, 60 * 1000);
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') refreshIfNeeded();
-  });
-  window.addEventListener('online', refreshIfNeeded);
-}
-
-const AuthContext = createContext();
+// ---------------------------------------------------------------- context & provider
+const AuthContext = createContext(null);
 
 export const useAuth = () => {
   const context = useContext(AuthContext);
@@ -182,69 +284,96 @@ export const useAuth = () => {
 };
 
 export const AuthProvider = ({ children }) => {
-  const [accessToken, setAccessToken] = useState(localStorage.getItem('accessToken') || null);
-  const [user, setUser] = useState(() => {
-    try {
-      const stored = localStorage.getItem('user');
-      return stored ? JSON.parse(stored) : null;
-    } catch (err) {
-      localStorage.removeItem('user');
-      return null;
-    }
-  });
+  const [accessToken, setAccessToken] = useState(() => getStoredToken() || null);
+  const [user, setUser] = useState(() => getStoredUser());
   const [loading, setLoading] = useState(true);
   const profileFetchedRef = useRef(false);
 
   useEffect(() => {
-    const onToken = (e) => setAccessToken(e.detail || null);
+    const onToken = (e) => {
+      setAccessToken(e?.detail || getStoredToken() || null);
+    };
+
     const onLogout = () => {
       profileFetchedRef.current = false;
       setAccessToken(null);
       setUser(null);
     };
+
+    const onStorage = (e) => {
+      if (e.key === STORAGE_KEYS.accessToken || e.key === STORAGE_KEYS.authToken) {
+        setAccessToken(getStoredToken() || null);
+      } else if (e.key === STORAGE_KEYS.user) {
+        setUser(getStoredUser());
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshIfNeeded();
+      }
+    };
+
     window.addEventListener('auth:token', onToken);
     window.addEventListener('auth:logout', onLogout);
+    window.addEventListener('storage', onStorage);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', refreshIfNeeded);
+
+    const intervalId = window.setInterval(refreshIfNeeded, 60 * 1000);
+
+    refreshIfNeeded().finally(() => {
+      setLoading(false);
+    });
+
     return () => {
+      window.clearInterval(intervalId);
       window.removeEventListener('auth:token', onToken);
       window.removeEventListener('auth:logout', onLogout);
+      window.removeEventListener('storage', onStorage);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', refreshIfNeeded);
     };
   }, []);
 
-  useEffect(() => {
-    refreshIfNeeded();
-  }, []);
-
-  // Silent background Lifelines pre-sync on app/site open (no password needed, non-blocking)
+  // Silent background Lifelines pre-sync on session load (non-blocking)
   useEffect(() => {
     if (!accessToken || !user) return;
+
     try {
       const buyerId =
-        localStorage.getItem('rcm_active_buyer_id') ||
-        localStorage.getItem('rcm_buyer_id') ||
-        localStorage.getItem('lifelines_buyer_id');
+        safeGetStorage(localStorage, STORAGE_KEYS.activeBuyerId) ||
+        safeGetStorage(localStorage, STORAGE_KEYS.buyerId) ||
+        safeGetStorage(localStorage, STORAGE_KEYS.lifelinesBuyerId);
+
       const llToken =
-        localStorage.getItem('lifelines_token') ||
-        localStorage.getItem('rcm_lifelines_token');
+        safeGetStorage(localStorage, STORAGE_KEYS.lifelinesToken) ||
+        safeGetStorage(localStorage, STORAGE_KEYS.legacyLifelinesToken);
 
       if (!buyerId || !llToken) return;
 
-      const presyncKey = `ll_presync_${buyerId}`;
-      const lastRun = Number(sessionStorage.getItem(presyncKey) || 0);
-      // Run once every 10 minutes per browser session
-      if (lastRun && Date.now() - lastRun < 10 * 60 * 1000) return;
-      sessionStorage.setItem(presyncKey, String(Date.now()));
+      const presyncKey = `${STORAGE_KEYS.presyncPrefix}${buyerId}`;
+      const lastRun = Number(safeGetStorage(sessionStorage, presyncKey) || 0);
+      if (lastRun && Date.now() - lastRun < PRESYNC_COOLDOWN_MS) return;
 
-      const apiRoot = API_URL ? (API_URL.endsWith('/api') ? API_URL : `${API_URL}/api`) : '/api';
+      safeSetStorage(sessionStorage, presyncKey, String(Date.now()));
+
+      const apiRoot = API_URL
+        ? API_URL.endsWith('/api')
+          ? API_URL
+          : `${API_URL}/api`
+        : '/api';
+
       fetch(`${apiRoot}/lifelines/live-check/${encodeURIComponent(buyerId)}`, {
         method: 'GET',
         headers: {
           'x-lifelines-token': llToken,
-          Authorization: `Bearer ${llToken}`
+          Authorization: `Bearer ${llToken}`,
         },
         credentials: 'include',
-        cache: 'no-store'
+        cache: 'no-store',
       }).catch(() => {});
-    } catch (e) {
+    } catch {
       // Fail silently
     }
   }, [accessToken, user]);
@@ -252,11 +381,13 @@ export const AuthProvider = ({ children }) => {
   const fetchUserProfileData = useCallback(async (force = false) => {
     if (profileFetchedRef.current && !force) return;
     profileFetchedRef.current = true;
+
     try {
       const response = await axios.get(`${API_URL}/api/user/cart/user-data`);
       const payload = response?.data?.data || {};
       const { user_image, pin_data } = payload;
       if (!user_image && !pin_data) return;
+
       setUser((prevUser) => {
         if (!prevUser) return prevUser;
         const updatedUser = {
@@ -264,11 +395,10 @@ export const AuthProvider = ({ children }) => {
           ...(user_image ? { user_image } : {}),
           ...(pin_data ? { pin_data } : {}),
         };
-        localStorage.setItem('user', JSON.stringify(updatedUser));
+        safeSetStorage(localStorage, STORAGE_KEYS.user, JSON.stringify(updatedUser));
         return updatedUser;
       });
     } catch (error) {
-      // Optional profile enrichment endpoint may return 404 when unused; fail silently
       if (error?.response?.status && error.response.status !== 404) {
         console.warn('User profile enrichment skipped:', error.message);
       }
@@ -281,46 +411,46 @@ export const AuthProvider = ({ children }) => {
     }
   }, [accessToken, user, fetchUserProfileData]);
 
-  const login = (userData, newAccessToken) => {
-    profileFetchedRef.current = false;
-    const userWithApproval = { ...userData, isApproved: userData.isApproved || false };
-    localStorage.setItem('auth_token', newAccessToken);
-    localStorage.setItem('accessToken', newAccessToken);
-    localStorage.setItem('user', JSON.stringify(userWithApproval));
-    setAccessToken(newAccessToken);
-    setUser(userWithApproval);
-    fetchUserProfileData(true);
-  };
+  const login = useCallback(
+    (userData, newAccessToken) => {
+      profileFetchedRef.current = false;
+      const userWithApproval = {
+        ...userData,
+        isApproved: Boolean(userData?.isApproved),
+      };
 
-  const logout = async () => {
+      if (newAccessToken) {
+        safeSetStorage(localStorage, STORAGE_KEYS.authToken, newAccessToken);
+        safeSetStorage(localStorage, STORAGE_KEYS.accessToken, newAccessToken);
+      }
+      safeSetStorage(localStorage, STORAGE_KEYS.user, JSON.stringify(userWithApproval));
+
+      setAccessToken(newAccessToken || null);
+      setUser(userWithApproval);
+      fetchUserProfileData(true);
+    },
+    [fetchUserProfileData]
+  );
+
+  const logout = useCallback(async () => {
     profileFetchedRef.current = false;
+
     try {
       await axios.post(`${API_URL}/api/auth/logout`, {}, { withCredentials: true });
-    } catch (e) {
+    } catch {
       // Best-effort logout call
     }
 
-    ['auth_token', 'accessToken', 'refreshToken', 'user', 'lifelines_token', 'rcm_lifelines_token', 'lifelines_buyer_id'].forEach((k) =>
-      localStorage.removeItem(k)
-    );
-    try {
-      Object.keys(sessionStorage).forEach((k) => {
-        if (k.startsWith('ll_presync_')) sessionStorage.removeItem(k);
-      });
-    } catch (e) { /* ignore */ }
+    clearSessionStorage();
     setAccessToken(null);
     setUser(null);
 
     try {
       googleLogout();
-    } catch (e) {
+    } catch {
       // Best-effort Google sign-out
     }
-  };
-
-  useEffect(() => {
-    setLoading(false);
-  }, [accessToken]);
+  }, []);
 
   const value = {
     token: accessToken,
@@ -333,9 +463,5 @@ export const AuthProvider = ({ children }) => {
     API_URL,
   };
 
-  return (
-    <AuthContext.Provider value={value}>
-      {children}
-    </AuthContext.Provider>
-  );
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 };

@@ -14,6 +14,7 @@ const ADMIN_TIMEOUT_MS = 60000;
 const MAX_RETRIES = 2;
 const RETRY_BASE_MS = 400;
 const RETRY_MAX_MS = 4000;
+const DEFAULT_CACHE_TTL_MS = 15000; // Prevents accidental rapid repeat hits
 const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
 
 // Backend route paths in one place. If your routes file differs, change only here.
@@ -23,6 +24,7 @@ const PATHS = {
   liveCheck: '/live-check',
   syncStatus: '/status',
   overview: '/overview',
+  activePurchasers: '/active-purchasers',
   children: '/children',
   assistantQuery: '/assistant-query',
   newJoinings: '/new-joinings',
@@ -145,17 +147,43 @@ api.interceptors.response.use(
 );
 
 // ---------------------------------------------------------------------------
-// In-flight GET de-duplication: identical simultaneous requests share one call.
-// (Skipped when the caller passes an AbortSignal, so cancellation stays per caller.)
+// In-flight GET de-duplication + short-lived client cache
 // ---------------------------------------------------------------------------
 const inflight = new Map();
+const readCache = new Map();
 
-function get(path, { params, signal, noRetry, timeout } = {}) {
+export function clearLifelinesCache() {
+  readCache.clear();
+}
+
+function get(
+  path,
+  { params, signal, noRetry, timeout, cacheTtlMs = DEFAULT_CACHE_TTL_MS, forceRefresh = false } = {}
+) {
+  const tokenPart = getLifelinesToken() || '';
+  const key = `${path}|${JSON.stringify(params || {})}|${tokenPart}`;
+  const ttl = forceRefresh ? 0 : Math.max(0, Number(cacheTtlMs) || 0);
+
+  if (!signal && ttl > 0) {
+    const cached = readCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) {
+      return Promise.resolve(cached.data);
+    }
+    if (cached) readCache.delete(key);
+  }
+
   const run = () =>
-    api.get(path, { params, signal, timeout, __noRetry: noRetry }).then((r) => r.data);
+    api
+      .get(path, { params, signal, timeout, __noRetry: noRetry })
+      .then((r) => {
+        if (!signal && ttl > 0) {
+          readCache.set(key, { data: r.data, expiresAt: Date.now() + ttl });
+        }
+        return r.data;
+      });
+
   if (signal) return run();
 
-  const key = `${path}|${JSON.stringify(params || {})}|${getLifelinesToken() || ''}`;
   const hit = inflight.get(key);
   if (hit) return hit;
 
@@ -178,7 +206,10 @@ export async function syncLifelines(buyerId, password, opts = {}) {
   );
   const json = res.data;
   const token = json?.lifelinesToken || json?.token;
-  if (json?.success && token) setLifelinesToken(token);
+  if (json?.success && token) {
+    setLifelinesToken(token);
+    clearLifelinesCache();
+  }
   return json;
 }
 
@@ -187,6 +218,7 @@ export async function logoutLifelines() {
     await api.post(PATHS.logout, {}, { __noRetry: true, __skipAuthRedirect: true });
   } finally {
     clearLifelinesToken();
+    clearLifelinesCache();
   }
   return { success: true };
 }
@@ -201,7 +233,7 @@ export async function requestLifelineBuild(payload, opts = {}) {
 }
 
 export const getBuildRequestStatus = (buyerId, opts) =>
-  get(`${PATHS.buildStatus}/${enc(buyerId)}`, { ...opts, noRetry: true });
+  get(`${PATHS.buildStatus}/${enc(buyerId)}`, { ...opts, noRetry: true, cacheTtlMs: 3000 });
 
 // ---------------------------------------------------------------------------
 // Reads
@@ -216,8 +248,22 @@ export const liveCheckLifelines = (buyerId, opts) =>
 export const getLifelinesOverview = (buyerId, opts) =>
   get(`${PATHS.overview}/${enc(buyerId)}`, opts);
 
+export const getActivePurchasers = (
+  buyerId,
+  { monthKey = '', leg = '', limit = 1000 } = {},
+  opts = {}
+) => {
+  const path = buyerId ? `${PATHS.activePurchasers}/${enc(buyerId)}` : PATHS.activePurchasers;
+  const params = {
+    ...(monthKey ? { monthKey } : {}),
+    ...(leg ? { leg } : {}),
+    ...(limit ? { limit } : {})
+  };
+  return get(path, { ...opts, params });
+};
+
 export const getSyncStatus = (buyerId, opts) =>
-  get(`${PATHS.syncStatus}/${enc(buyerId)}`, { ...opts, noRetry: true });
+  get(`${PATHS.syncStatus}/${enc(buyerId)}`, { ...opts, noRetry: true, cacheTtlMs: 4000 });
 
 export const getAssistantQuery = (buyerId, query = 'all', monthKey = '', opts) =>
   get(PATHS.assistantQuery, { ...opts, params: { buyerId, query, monthKey } });
@@ -252,7 +298,10 @@ export const getTurnoverHistory = (buyerId, opts) =>
 // Writes & Admin Actions
 // ---------------------------------------------------------------------------
 export const updateCustomPhoto = (buyerId, photoUrl) =>
-  api.post(PATHS.photo, { buyerId, custom_photo_url: photoUrl }, { __noRetry: true }).then((r) => r.data);
+  api.post(PATHS.photo, { buyerId, custom_photo_url: photoUrl }, { __noRetry: true }).then((r) => {
+    clearLifelinesCache();
+    return r.data;
+  });
 
 export const getAdminBuildRequests = (status = '', opts) =>
   get(PATHS.adminBuildRequests, {
@@ -265,7 +314,10 @@ export const markBuildReadyAndNotify = (idOrBuyerId, payload = {}, opts = {}) =>
   const path = idOrBuyerId
     ? `${PATHS.adminBuildRequests}/${enc(idOrBuyerId)}/ready`
     : `${PATHS.adminBuildRequests}/ready`;
-  return api.post(path, payload, { __noRetry: true, signal: opts.signal }).then((r) => r.data);
+  return api.post(path, payload, { __noRetry: true, signal: opts.signal }).then((r) => {
+    clearLifelinesCache();
+    return r.data;
+  });
 };
 
 export const triggerClosingSnapshotAdmin = (monthKey = '', opts = {}) =>
@@ -275,6 +327,9 @@ export const triggerClosingSnapshotAdmin = (monthKey = '', opts = {}) =>
       monthKey ? { monthKey } : {},
       { timeout: ADMIN_TIMEOUT_MS, __noRetry: true, signal: opts.signal }
     )
-    .then((r) => r.data);
+    .then((r) => {
+      clearLifelinesCache();
+      return r.data;
+    });
 
 export default api;

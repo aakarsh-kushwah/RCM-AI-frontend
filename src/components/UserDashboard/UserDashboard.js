@@ -11,16 +11,6 @@
  *  - Reveal animation is toggled on the DOM (zero React renders) and is armed before first paint.
  *  - Cards are real <Link>/<a> elements: native prefetch-friendly, middle-click, right-click,
  *    no popup-blocker issue for the meeting link, and no button-inside-button nesting.
- *
- * Install flow (PWA):
- *  - Not installed  -> the install card is always shown (also after logout/login).
- *                      It has two actions: "Install app" and "Share app" (referral link).
- *  - Click          -> a 3-step tracker (Confirm > Install > Done) + live progress bar.
- *  - Installed      -> success message, then the card turns to SMOKE, a glowing orb flies to the
- *                      profile avatar, the avatar inhales (squish + rings) and the card collapses.
- *  - After that     -> a tip under the avatar says exactly where to find the app (home screen /
- *                      app drawer). The profile menu keeps a "Team Dekho app" row with the same help.
- *  - Progress is written straight to the DOM (refs), so the 60fps bar never re-renders React.
  */
 
 import React, {
@@ -36,32 +26,31 @@ import { useNavigate, useLocation, Link } from 'react-router-dom';
 import {
     ChevronRight, Zap, Star, TrendingUp, LogOut, ArrowUpRight, Sparkles, Bell, BellOff, X,
     Film, Download, Package, Youtube, Video, Check, Crown, Award, Trophy, Share2, Smartphone,
+    Sun, Moon,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
 import usePushNotification from '../../hooks/usePushNotification';
 import useInstallPrompt from '../../hooks/useInstallPrompt';
 import { playInstallAbsorb } from '../../utils/installFx';
-import BrandLogo from '../../components/BrandLogo/BrandLogo'; // <- adjust path to where you put BrandLogo.jsx
+import BrandLogo from '../../components/BrandLogo/BrandLogo';
 import './UserDashboard.css';
 
 /* ------------------------------------------------------------------ */
 /* Config                                                              */
 /* ------------------------------------------------------------------ */
 
-// Team Dekho – configurable per environment so it never points at the wrong domain.
 const TEAM_DEKHO_URL = process.env.REACT_APP_TEAM_DEKHO_URL || 'https://teamdekho.com';
 
-// The link people share with friends (referral / invite).
 const SHARE_URL = process.env.REACT_APP_SHARE_URL || 'https://www.teamdekho.in';
 const SHARE_TEXT =
     'Join me on Team Dekho: training videos, product demos, an AI assistant and HD meetings, all in one app.';
 
-const PAGE_BG = '#f4f5fc'; // page background (also removes white edges on phones)
-const NAV_BG = '#f4f5fc'; // status-bar colour
+const PAGE_BG = '#f4f5fc';
+const NAV_BG = '#f4f5fc';
 
 const NAV_ITEMS = [{ path: '/chat', label: 'Assistant', icon: Zap }];
 
-// All six cards share one size: 2 columns on phones, 3 on desktop (two even rows).
 const MODULES = [
     { path: '/lifelines', title: 'Lifelines', alt: 'लाइफ लाइन', sub: 'Sync and explore your network tree with live stats', cta: 'Open Lifelines', icon: TrendingUp, tone: 'violet', badge: 'Tree' },
     { path: '/shorts', title: 'Shorts', sub: '60s micro-learning and sales hacks', cta: 'Explore Feed', icon: Film, tone: 'rose' },
@@ -107,10 +96,6 @@ const prefersReducedMotion = () =>
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-/**
- * Opens the native share sheet when available (phones), otherwise copies the link.
- * Returns 'shared' | 'copied' | 'cancelled' | 'failed'.
- */
 const shareApp = async () => {
     const data = { title: 'Team Dekho', text: SHARE_TEXT, url: SHARE_URL };
 
@@ -120,7 +105,6 @@ const shareApp = async () => {
             return 'shared';
         } catch (err) {
             if (err && err.name === 'AbortError') return 'cancelled';
-            /* any other error: fall through to copy */
         }
     }
 
@@ -129,7 +113,7 @@ const shareApp = async () => {
         await navigator.clipboard.writeText(full);
         return 'copied';
     } catch {
-        /* older browsers: legacy copy */
+        // Fallback below
     }
     try {
         const ta = document.createElement('textarea');
@@ -147,10 +131,6 @@ const shareApp = async () => {
     }
 };
 
-/**
- * Full-screen chrome: page colour, #root reset, status-bar colour, viewport-fit=cover.
- * Everything touched is restored on unmount so other routes are unaffected.
- */
 const useDocumentChrome = () => {
     useEffect(() => {
         const html = document.documentElement;
@@ -204,10 +184,6 @@ const useDocumentChrome = () => {
     }, []);
 };
 
-/**
- * One delegated, rAF-throttled spotlight for every `[data-spot]` card inside the element
- * the returned handler is attached to. Mouse only; touch devices never run it.
- */
 const useSpotlight = () => {
     const raf = useRef(0);
     const pending = useRef(null);
@@ -281,12 +257,25 @@ const BellButton = memo(({ supported, permission, enabled, loading, onToggle }) 
     );
 });
 
-/**
- * Share the app link. `pill` sits next to the install button, `row` is a full-width row
- * (profile menu + desktop sidebar). Phones get the native share sheet, desktops get a copied link.
- */
+const ThemeToggleRow = memo(({ theme, onToggle }) => {
+    const isDark = theme === 'dark';
+    const Icon = isDark ? Sun : Moon;
+
+    return (
+        <button
+            type="button"
+            className="tdud-share-row tdud-theme-row"
+            onClick={onToggle}
+            aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+        >
+            <Icon size={17} strokeWidth={2} />
+            <span>{isDark ? 'Light mode' : 'Dark mode'}</span>
+        </button>
+    );
+});
+
 const ShareButton = memo(({ variant = 'pill' }) => {
-    const [state, setState] = useState('idle'); // idle | copied | failed
+    const [state, setState] = useState('idle');
     const timer = useRef(0);
 
     useEffect(() => () => clearTimeout(timer.current), []);
@@ -390,7 +379,6 @@ const Hero = memo(({ greeting, firstName, initial, image, role, premium, pins })
     </section>
 ));
 
-/** Confirm > Install > Done tracker, so the user always knows where they are. */
 const InstallSteps = memo(({ index }) => (
     <div className="tdud-steps" role="group" aria-label="Install progress">
         {INSTALL_STEPS.map((label, i) => {
@@ -413,11 +401,6 @@ const InstallSteps = memo(({ index }) => (
     </div>
 ));
 
-/**
- * Install card. Owns its whole life-cycle:
- *   idle -> prompting -> installing (live progress) -> success -> leaving (smoke) -> gone
- * `stage` is local; the install facts come in as primitives from the shared install store.
- */
 const InstallCard = memo(({ status, installed, canInstall, isIOS, onInstall, targetRef, fxRef, onDocked }) => {
     const wrapRef = useRef(null);
     const cardRef = useRef(null);
@@ -427,7 +410,7 @@ const InstallCard = memo(({ status, installed, canInstall, isIOS, onInstall, tar
     const prevStatus = useRef(status);
     const alive = useRef(true);
 
-    const [stage, setStage] = useState('live'); // live | success | leaving
+    const [stage, setStage] = useState('live');
     const [showHint, setShowHint] = useState(false);
 
     useEffect(() => {
@@ -437,20 +420,17 @@ const InstallCard = memo(({ status, installed, canInstall, isIOS, onInstall, tar
         };
     }, []);
 
-    /** Writes progress straight to the DOM: zero React renders while the bar moves. */
     const paint = useCallback((p) => {
         progress.current = p;
         if (barRef.current) barRef.current.style.transform = `scaleX(${p})`;
         if (pctRef.current) pctRef.current.textContent = `${Math.round(p * 100)}%`;
     }, []);
 
-    // The user closed the browser dialog: show the manual steps instead of a dead button.
     useEffect(() => {
         if (prevStatus.current === 'prompting' && status === 'idle') setShowHint(true);
         prevStatus.current = status;
     }, [status]);
 
-    // While the browser installs, creep towards 92% (the real finish arrives via `installed`).
     useEffect(() => {
         if (status !== 'installing' || installed) return undefined;
         const t0 = performance.now();
@@ -463,7 +443,6 @@ const InstallCard = memo(({ status, installed, canInstall, isIOS, onInstall, tar
         return () => cancelAnimationFrame(raf);
     }, [status, installed, paint]);
 
-    // Installed: finish the bar quickly, then show the success state.
     useEffect(() => {
         if (!installed) return undefined;
         const from = progress.current;
@@ -479,7 +458,6 @@ const InstallCard = memo(({ status, installed, canInstall, isIOS, onInstall, tar
         return () => cancelAnimationFrame(raf);
     }, [installed, paint]);
 
-    // Success: let the user read it, then turn the card to smoke and send it to the avatar.
     useEffect(() => {
         if (stage !== 'success') return undefined;
         const timer = setTimeout(async () => {
@@ -494,7 +472,7 @@ const InstallCard = memo(({ status, installed, canInstall, isIOS, onInstall, tar
                         layer: fxRef.current,
                     });
                 } catch {
-                    /* animation is decoration: never block the flow */
+                    // Ignore FX errors
                 }
             }
             if (alive.current) onDocked();
@@ -588,7 +566,6 @@ const InstallCard = memo(({ status, installed, canInstall, isIOS, onInstall, tar
     );
 });
 
-/** Shown right after the card flew into the avatar: tells the user exactly where the app is. */
 const DockedTip = memo(({ onClose }) => (
     <div className="tdud-tip" role="status">
         <span className="tdud-tip-check"><Check size={16} strokeWidth={3} /></span>
@@ -603,7 +580,6 @@ const DockedTip = memo(({ onClose }) => (
     </div>
 ));
 
-/** Where the install card lives after installation: inside the profile menu. */
 const InstalledRow = memo(({ fresh, standalone }) => (
     <div className={`tdud-sheet-app ${fresh ? 'is-fresh' : ''}`}>
         <div className="tdud-sheet-app-top">
@@ -728,15 +704,14 @@ const UserDashboard = () => {
     const navigate = useNavigate();
     const location = useLocation();
     const { user, logout } = useAuth();
+    const { theme, toggleTheme } = useTheme();
     const { supported, permission, enabled, loading, enable, disable } = usePushNotification();
     const { status, canInstall, installed, standalone, isIOS, promptInstall } = useInstallPrompt();
 
     const [scrolled, setScrolled] = useState(false);
     const [profileOpen, setProfileOpen] = useState(false);
     const [confirmingLogout, setConfirmingLogout] = useState(false);
-    // Already installed when the dashboard opens (e.g. after logout/login): card stays docked.
     const [docked, setDocked] = useState(installed);
-    // True right after the card flew into the avatar: shows a hint dot + tip until acknowledged.
     const [freshDock, setFreshDock] = useState(false);
 
     const profileRef = useRef(null);
@@ -749,7 +724,6 @@ const UserDashboard = () => {
     const onSpotlight = useSpotlight();
     useDocumentChrome();
 
-    /* ----- derived (computed once per user change) ----- */
     const isPremium = user?.status === 'premium';
     const greeting = useMemo(getGreeting, []);
     const firstName = useMemo(() => (user?.fullName || 'Partner').trim().split(/\s+/)[0], [user?.fullName]);
@@ -768,7 +742,6 @@ const UserDashboard = () => {
         ].filter(Boolean);
     }, [user?.pin_data]);
 
-    /* ----- "scrolled" top bar via sentinel (no scroll listener) ----- */
     useEffect(() => {
         const el = sentinelRef.current;
         if (!el || !('IntersectionObserver' in window)) return undefined;
@@ -777,7 +750,6 @@ const UserDashboard = () => {
         return () => io.disconnect();
     }, []);
 
-    /* ----- profile menu: listeners only while it is open ----- */
     useEffect(() => {
         if (!profileOpen) return undefined;
         const close = () => {
@@ -795,11 +767,10 @@ const UserDashboard = () => {
         return () => {
             document.removeEventListener('pointerdown', onPointerDown);
             document.removeEventListener('keydown', onKey);
-            setFreshDock(false); // the user has seen where the app went
+            setFreshDock(false);
         };
     }, [profileOpen]);
 
-    /* ----- staggered reveal: armed before first paint, no React renders ----- */
     useLayoutEffect(() => {
         const root = mainRef.current;
         if (!root || !('IntersectionObserver' in window) || prefersReducedMotion()) return undefined;
@@ -819,23 +790,21 @@ const UserDashboard = () => {
         );
         nodes.forEach((n) => io.observe(n));
         return () => io.disconnect();
-    }, [isPremium, showInstallCard]); // the upgrade banner and the install card mount/unmount
+    }, [isPremium, showInstallCard]);
 
-    /* ----- actions ----- */
     const performLogout = useCallback(async () => {
         if (loggingOutRef.current) return;
         loggingOutRef.current = true;
         try {
             await logout();
         } catch {
-            /* even if the server call fails, leave the dashboard */
+            // Leave dashboard even if logout API fails
         } finally {
             navigate('/login', { replace: true });
         }
     }, [logout, navigate]);
 
     const handleInstall = useCallback(() => {
-        // Straight from the click: the native dialog needs the user gesture.
         promptInstall();
     }, [promptInstall]);
 
@@ -850,7 +819,7 @@ const UserDashboard = () => {
             if (enabled) await disable();
             else await enable();
         } catch {
-            /* the hook surfaces its own state; never leave an unhandled rejection */
+            // Handled by hook state
         }
     }, [loading, permission, enabled, enable, disable]);
 
@@ -860,7 +829,6 @@ const UserDashboard = () => {
     const closeProfile = useCallback(() => setProfileOpen(false), []);
     const dismissTip = useCallback(() => setFreshDock(false), []);
 
-    /* ----- render ----- */
     return (
         <div className="tdud-shell">
             {/* ---------- SIDEBAR (desktop) ---------- */}
@@ -964,6 +932,8 @@ const UserDashboard = () => {
 
                                     {appInstalledInMenu && <InstalledRow fresh={freshDock} standalone={standalone} />}
 
+                                    <ThemeToggleRow theme={theme} onToggle={toggleTheme} />
+
                                     <ShareButton variant="row" />
 
                                     {!confirmingLogout ? (
@@ -993,7 +963,6 @@ const UserDashboard = () => {
                         pins={pins}
                     />
 
-                    {/* Shown until the app is installed; afterwards it lives in the profile menu */}
                     {showInstallCard && (
                         <InstallCard
                             status={status}
@@ -1028,7 +997,6 @@ const UserDashboard = () => {
                 </div>
             </main>
 
-            {/* smoke / orb layer for the install animation */}
             <div className="tdud-fx" ref={fxRef} aria-hidden="true" />
         </div>
     );

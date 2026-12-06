@@ -1,8 +1,9 @@
-﻿import React, { useState, useMemo, useEffect, useCallback, memo } from 'react';
+﻿import React, { useState, useMemo, useEffect, useCallback, useRef, memo } from 'react';
 import { Search, Phone, MessageCircle, X, RotateCw } from 'lucide-react';
 
 const INITIAL_RENDER_CHUNK = 40;
 const RENDER_STEP = 40;
+const REFRESH_GUARD_MS = 1200;
 
 const toWhatsappNumber = (m) => {
   const d = String(m || '').replace(/\D/g, '');
@@ -95,10 +96,19 @@ export default function ActivePurchasersDrawer({
 }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_RENDER_CHUNK);
+  const lastRefreshClickRef = useRef(0);
 
   useEffect(() => {
     setVisibleLimit(INITIAL_RENDER_CHUNK);
   }, [open, leg, monthKey, searchQuery, payload]);
+
+  const handleManualRefresh = useCallback(() => {
+    if (loading || typeof onRefresh !== 'function') return;
+    const now = Date.now();
+    if (now - lastRefreshClickRef.current < REFRESH_GUARD_MS) return;
+    lastRefreshClickRef.current = now;
+    onRefresh(true);
+  }, [loading, onRefresh]);
 
   const filteredPurchasers = useMemo(() => {
     if (!open) return [];
@@ -161,7 +171,7 @@ export default function ActivePurchasersDrawer({
                 aria-label="Refresh active purchasers"
                 title="Refresh"
                 disabled={loading}
-                onClick={() => onRefresh(true)}
+                onClick={handleManualRefresh}
               >
                 <RotateCw size={15} className={loading ? 'spin' : ''} />
               </button>
