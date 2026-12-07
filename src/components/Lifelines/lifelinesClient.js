@@ -14,10 +14,9 @@ const ADMIN_TIMEOUT_MS = 60000;
 const MAX_RETRIES = 2;
 const RETRY_BASE_MS = 400;
 const RETRY_MAX_MS = 4000;
-const DEFAULT_CACHE_TTL_MS = 15000; // Prevents accidental rapid repeat hits
+const DEFAULT_CACHE_TTL_MS = 20000;
 const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
 
-// Backend route paths in one place. If your routes file differs, change only here.
 const PATHS = {
   sync: '/sync',
   logout: '/logout',
@@ -76,7 +75,6 @@ api.interceptors.request.use((config) => {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Exponential backoff with full jitter; honours the Retry-After header when present. */
 function backoffDelay(attempt, error) {
   const retryAfter = Number(error?.response?.headers?.['retry-after']);
   if (Number.isFinite(retryAfter) && retryAfter > 0) {
@@ -90,12 +88,11 @@ function isRetryable(error) {
   const cfg = error.config;
   if (!cfg || cfg.__noRetry) return false;
   if (axios.isCancel(error)) return false;
-  if (String(cfg.method || 'get').toLowerCase() !== 'get') return false; // never replay writes
-  if (!error.response) return true; // network error / timeout
+  if (String(cfg.method || 'get').toLowerCase() !== 'get') return false;
+  if (!error.response) return true;
   return RETRYABLE_STATUS.has(error.response.status);
 }
 
-/** One uniform error shape for the whole UI: .status .code .data .isNetwork .isCanceled */
 function normalizeError(error) {
   if (error?.isLifelinesError) return error;
   const status = error?.response?.status || 0;
@@ -122,7 +119,6 @@ api.interceptors.response.use(
     const status = error?.response?.status;
     const data = error?.response?.data;
 
-    // Expired / missing session: clear token and tell the app once.
     const authLost = status === 401
       && !error.config?.__skipAuthRedirect
       && (data?.code === 'LIFELINES_AUTH_REQUIRED' || /session expired/i.test(data?.message || ''));
@@ -132,7 +128,6 @@ api.interceptors.response.use(
       throw normalizeError(error);
     }
 
-    // Safe automatic retry for idempotent GETs.
     if (isRetryable(error)) {
       const cfg = error.config;
       cfg.__retryCount = (cfg.__retryCount || 0) + 1;
@@ -162,7 +157,8 @@ function get(
 ) {
   const tokenPart = getLifelinesToken() || '';
   const key = `${path}|${JSON.stringify(params || {})}|${tokenPart}`;
-  const ttl = forceRefresh ? 0 : Math.max(0, Number(cacheTtlMs) || 0);
+  const baseTtl = Math.max(0, Number(cacheTtlMs) || 0);
+  const ttl = forceRefresh ? 0 : baseTtl;
 
   if (!signal && ttl > 0) {
     const cached = readCache.get(key);
@@ -176,8 +172,9 @@ function get(
     api
       .get(path, { params, signal, timeout, __noRetry: noRetry })
       .then((r) => {
-        if (!signal && ttl > 0) {
-          readCache.set(key, { data: r.data, expiresAt: Date.now() + ttl });
+        const storeTtl = baseTtl > 0 ? baseTtl : DEFAULT_CACHE_TTL_MS;
+        if (!signal && storeTtl > 0) {
+          readCache.set(key, { data: r.data, expiresAt: Date.now() + storeTtl });
         }
         return r.data;
       });
@@ -185,9 +182,11 @@ function get(
   if (signal) return run();
 
   const hit = inflight.get(key);
-  if (hit) return hit;
+  if (hit && !forceRefresh) return hit;
 
-  const promise = run().finally(() => inflight.delete(key));
+  const promise = run().finally(() => {
+    if (inflight.get(key) === promise) inflight.delete(key);
+  });
   inflight.set(key, promise);
   return promise;
 }
@@ -197,7 +196,6 @@ const enc = encodeURIComponent;
 // ---------------------------------------------------------------------------
 // Auth & 24h Build Request
 // ---------------------------------------------------------------------------
-/** Logs in to RCM through the backend. Stores the lifelines token on success. */
 export async function syncLifelines(buyerId, password, opts = {}) {
   const res = await api.post(
     PATHS.sync,
@@ -250,7 +248,7 @@ export const getLifelinesOverview = (buyerId, opts) =>
 
 export const getActivePurchasers = (
   buyerId,
-  { monthKey = '', leg = '', limit = 1000 } = {},
+  { monthKey = '', leg = '', limit = 5000 } = {},
   opts = {}
 ) => {
   const path = buyerId ? `${PATHS.activePurchasers}/${enc(buyerId)}` : PATHS.activePurchasers;
@@ -266,7 +264,7 @@ export const getSyncStatus = (buyerId, opts) =>
   get(`${PATHS.syncStatus}/${enc(buyerId)}`, { ...opts, noRetry: true, cacheTtlMs: 4000 });
 
 export const getAssistantQuery = (buyerId, query = 'all', monthKey = '', opts) =>
-  get(PATHS.assistantQuery, { ...opts, params: { buyerId, query, monthKey } });
+  get(PATHS.assistantQuery, { ...opts, params: { buyerId, query, monthKey, limit: 5000 } });
 
 export const getNewJoinings = (buyerId, { months = 3, monthKey = '', limit } = {}, opts) =>
   get(`${PATHS.newJoinings}/${enc(buyerId)}`, {

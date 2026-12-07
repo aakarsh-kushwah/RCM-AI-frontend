@@ -2,6 +2,44 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Search, TreePine, ChevronLeft, ChevronRight } from 'lucide-react';
 import './ActiveBuildersTab.css';
 
+const CRAWL_POLL_MS = 12000;
+
+const normalizeLegCode = (val) =>
+  String(val || '')
+    .toUpperCase()
+    .replace(/^LEG\s*/i, '')
+    .trim();
+
+function buildByLegMap(rootLegs, rawByLeg, rawData) {
+  const map = {};
+  const listData = Array.isArray(rawData) ? rawData : [];
+
+  if (rawByLeg && typeof rawByLeg === 'object') {
+    for (const [k, v] of Object.entries(rawByLeg)) {
+      const code = normalizeLegCode(k) || k;
+      if (Array.isArray(v) && v.length > 0) {
+        map[code] = v;
+      }
+    }
+  }
+
+  for (const item of listData) {
+    const code = normalizeLegCode(item?.root_leg || item?.root_leg_type || item?.leg_type);
+    if (!code) continue;
+    if (!map[code]) map[code] = [];
+    if (!map[code].some((existing) => String(existing?.buyer_id) === String(item?.buyer_id))) {
+      map[code].push(item);
+    }
+  }
+
+  for (const rl of rootLegs || []) {
+    const code = normalizeLegCode(rl?.leg);
+    if (code && !map[code]) map[code] = [];
+  }
+
+  return map;
+}
+
 export default function ActiveBuildersTab({
   buyerId,
   monthKey,
@@ -31,61 +69,87 @@ export default function ActiveBuildersTab({
   const [query, setQuery] = useState('');
 
   const reqRef = useRef(0);
+  const prevCrawlRef = useRef(crawlRunning);
   const swipeRef = useRef({ x: 0, y: 0, active: false });
   const pillsRef = useRef(null);
 
-  const loadBuilders = useCallback(async () => {
-    if (!buyerId) {
-      setPayload({ rootLegs: [], byLeg: {}, count: 0, hasSnapshotData: true });
-      return;
-    }
-    const rid = ++reqRef.current;
-    setLoading(true);
-    try {
-      const token = typeof getToken === 'function' ? getToken() : '';
-      const headers = { 'Content-Type': 'application/json' };
-      if (token) {
-        headers['x-lifelines-token'] = token;
-        headers.Authorization = `Bearer ${token}`;
-      }
-      const res = await fetch(
-        `${apiRoot}/lifelines/active-builders/${encodeURIComponent(buyerId)}?monthKey=${encodeURIComponent(monthKey)}&limit=1000`,
-        { method: 'GET', headers, credentials: 'include', cache: 'no-store' }
-      );
-      if (rid !== reqRef.current) return;
-      if (res.status === 401) {
-        onSessionExpired?.();
+  const loadBuilders = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!buyerId) {
+        setPayload({ rootLegs: [], byLeg: {}, count: 0, hasSnapshotData: true });
         return;
       }
-      const json = await res.json().catch(() => null);
-      if (rid !== reqRef.current) return;
-      if (json?.success) {
-        const rootLegs = Array.isArray(json.rootLegs) ? json.rootLegs : [];
-        const byLeg = json.byLeg && typeof json.byLeg === 'object' ? json.byLeg : {};
-        setPayload({
-          rootLegs,
-          byLeg,
-          count: Number(json.count || 0),
-          hasSnapshotData: json.hasSnapshotData !== false
-        });
-        if (rootLegs.length > 0) {
-          setActiveLeg((prev) => (rootLegs.some((l) => l.leg === prev) ? prev : rootLegs[0].leg));
+      const rid = ++reqRef.current;
+      if (!silent) setLoading(true);
+      try {
+        const token = typeof getToken === 'function' ? getToken() : '';
+        const headers = { 'Content-Type': 'application/json' };
+        if (token) {
+          headers['x-lifelines-token'] = token;
+          headers.Authorization = `Bearer ${token}`;
         }
-      } else {
-        setPayload({ rootLegs: [], byLeg: {}, count: 0, hasSnapshotData: true });
+        const cleanRoot = String(apiRoot || '/api').replace(/\/+$/, '');
+        const res = await fetch(
+          `${cleanRoot}/lifelines/active-builders/${encodeURIComponent(buyerId)}?monthKey=${encodeURIComponent(monthKey)}&limit=5000`,
+          { method: 'GET', headers, credentials: 'include', cache: 'no-store' }
+        );
+        if (rid !== reqRef.current) return;
+        if (res.status === 401) {
+          onSessionExpired?.();
+          return;
+        }
+        const json = await res.json().catch(() => null);
+        if (rid !== reqRef.current) return;
+        if (json?.success) {
+          const rootLegs = Array.isArray(json.rootLegs) ? json.rootLegs : [];
+          const byLeg = buildByLegMap(rootLegs, json.byLeg, json.data);
+          setPayload({
+            rootLegs,
+            byLeg,
+            count: Number(json.count ?? (Array.isArray(json.data) ? json.data.length : 0)),
+            hasSnapshotData: json.hasSnapshotData !== false
+          });
+          if (rootLegs.length > 0) {
+            setActiveLeg((prev) => {
+              const normPrev = normalizeLegCode(prev);
+              return rootLegs.some((l) => normalizeLegCode(l.leg) === normPrev)
+                ? normPrev
+                : normalizeLegCode(rootLegs[0].leg);
+            });
+          }
+        } else if (!silent) {
+          setPayload({ rootLegs: [], byLeg: {}, count: 0, hasSnapshotData: true });
+        }
+      } catch (e) {
+        if (rid === reqRef.current && !silent) {
+          setPayload({ rootLegs: [], byLeg: {}, count: 0, hasSnapshotData: true });
+        }
+      } finally {
+        if (rid === reqRef.current && !silent) setLoading(false);
       }
-    } catch (e) {
-      if (rid === reqRef.current) {
-        setPayload({ rootLegs: [], byLeg: {}, count: 0, hasSnapshotData: true });
-      }
-    } finally {
-      if (rid === reqRef.current) setLoading(false);
-    }
-  }, [buyerId, monthKey, apiRoot, getToken, onSessionExpired]);
+    },
+    [buyerId, monthKey, apiRoot, getToken, onSessionExpired]
+  );
 
   useEffect(() => {
-    loadBuilders();
+    loadBuilders({ silent: false });
   }, [loadBuilders]);
+
+  useEffect(() => {
+    const wasRunning = prevCrawlRef.current;
+    prevCrawlRef.current = crawlRunning;
+
+    if (wasRunning && !crawlRunning && buyerId) {
+      loadBuilders({ silent: true });
+    }
+    if (!crawlRunning || !buyerId) return undefined;
+
+    const timer = setInterval(() => {
+      loadBuilders({ silent: true });
+    }, CRAWL_POLL_MS);
+
+    return () => clearInterval(timer);
+  }, [crawlRunning, buyerId, loadBuilders]);
 
   useEffect(() => {
     const activeEl = pillsRef.current?.querySelector('[aria-selected="true"]');
@@ -95,16 +159,24 @@ export default function ActiveBuildersTab({
   }, [activeLeg]);
 
   const legTabs = useMemo(() => {
-    if (payload.rootLegs && payload.rootLegs.length > 0) return payload.rootLegs;
-    if (directLegs.length > 0) {
-      return directLegs.map((l, i) => ({
-        leg: l.leg || String.fromCharCode(65 + i),
-        leg_type: `Leg ${l.leg || String.fromCharCode(65 + i)}`,
-        head_id: l.head_id || l.buyer_id,
-        head_name: l.head_name || l.name || '',
-        total_pv: l.total_leg_subtree_pv ?? l.pv ?? 0,
-        builders_count: 0
+    if (payload.rootLegs && payload.rootLegs.length > 0) {
+      return payload.rootLegs.map((l) => ({
+        ...l,
+        leg: normalizeLegCode(l.leg) || l.leg
       }));
+    }
+    if (directLegs.length > 0) {
+      return directLegs.map((l, i) => {
+        const code = normalizeLegCode(l.leg) || String.fromCharCode(65 + i);
+        return {
+          leg: code,
+          leg_type: `Leg ${code}`,
+          head_id: l.head_id || l.buyer_id,
+          head_name: l.head_name || l.name || '',
+          total_pv: l.total_leg_subtree_pv ?? l.pv ?? 0,
+          builders_count: 0
+        };
+      });
     }
     return [{ leg: 'A', leg_type: 'Leg A', head_name: '', total_pv: 0, builders_count: 0 }];
   }, [payload.rootLegs, directLegs]);
@@ -113,8 +185,11 @@ export default function ActiveBuildersTab({
     const q = query.trim().toLowerCase();
     const out = {};
     for (const tab of legTabs) {
-      const list = Array.isArray(payload.byLeg?.[tab.leg]) ? payload.byLeg[tab.leg] : [];
-      out[tab.leg] = !q
+      const code = normalizeLegCode(tab.leg);
+      const list = Array.isArray(payload.byLeg?.[code])
+        ? payload.byLeg[code]
+        : (Array.isArray(payload.byLeg?.[tab.leg]) ? payload.byLeg[tab.leg] : []);
+      out[code] = !q
         ? list
         : list.filter((b) =>
             `${b.buyer_id} ${b.name || ''} ${b.district || ''} ${b.state || ''} ${b.highest_pin || ''}`
@@ -125,16 +200,23 @@ export default function ActiveBuildersTab({
     return out;
   }, [legTabs, payload.byLeg, query]);
 
-  const activeLegIdx = Math.max(0, legTabs.findIndex((l) => l.leg === activeLeg));
+  const activeLegIdx = Math.max(
+    0,
+    legTabs.findIndex((l) => normalizeLegCode(l.leg) === normalizeLegCode(activeLeg))
+  );
   const currentLegMeta = legTabs[activeLegIdx] || legTabs[0];
-  const currentLegBuilders = filteredByLeg[currentLegMeta?.leg] || [];
+  const currentLegCode = normalizeLegCode(currentLegMeta?.leg) || 'A';
+  const currentLegBuilders = filteredByLeg[currentLegCode] || [];
 
-  const shiftLeg = useCallback((delta) => {
-    const nextIdx = activeLegIdx + delta;
-    if (nextIdx >= 0 && nextIdx < legTabs.length) {
-      setActiveLeg(legTabs[nextIdx].leg);
-    }
-  }, [activeLegIdx, legTabs]);
+  const shiftLeg = useCallback(
+    (delta) => {
+      const nextIdx = activeLegIdx + delta;
+      if (nextIdx >= 0 && nextIdx < legTabs.length) {
+        setActiveLeg(normalizeLegCode(legTabs[nextIdx].leg));
+      }
+    },
+    [activeLegIdx, legTabs]
+  );
 
   const onTouchStart = (e) => {
     if (!e.touches?.[0]) return;
@@ -158,18 +240,19 @@ export default function ActiveBuildersTab({
         <div className="ll-btop">
           <div className="ll-legpills" ref={pillsRef} role="tablist" aria-label="Root legs">
             {legTabs.map((tab) => {
-              const countInLeg = (filteredByLeg[tab.leg] || []).length;
-              const isOn = currentLegMeta?.leg === tab.leg;
+              const code = normalizeLegCode(tab.leg);
+              const countInLeg = (filteredByLeg[code] || []).length;
+              const isOn = currentLegCode === code;
               return (
                 <button
-                  key={tab.leg}
+                  key={code}
                   type="button"
                   role="tab"
                   aria-selected={isOn}
                   className={`ll-legpill${isOn ? ' on' : ''}`}
-                  onClick={() => setActiveLeg(tab.leg)}
+                  onClick={() => setActiveLeg(code)}
                 >
-                  <span>{tab.leg}</span>
+                  <span>{code}</span>
                   <span className="cnt">{formatNumber(countInLeg)}</span>
                 </button>
               );
@@ -193,7 +276,7 @@ export default function ActiveBuildersTab({
               className="ll-in"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={`Search active builders in Leg ${currentLegMeta?.leg || 'A'} by name, ID, or district...`}
+              placeholder={`Search active builders in Leg ${currentLegCode} by name, ID, or district...`}
             />
           </div>
           {legTabs.length > 1 && (
@@ -227,9 +310,9 @@ export default function ActiveBuildersTab({
         <div className="ll-legbanner">
           <div style={{ minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <span className="ll-chip t">Leg {currentLegMeta.leg}</span>
+              <span className="ll-chip t">Leg {currentLegCode}</span>
               <span style={{ fontWeight: 800, fontSize: 14.5 }}>
-                {currentLegMeta.head_name || `Leg ${currentLegMeta.leg}`}
+                {currentLegMeta.head_name || `Leg ${currentLegCode}`}
               </span>
               <span className="ll-chip g">{formatNumber(currentLegBuilders.length)} Active Builders</span>
             </div>
@@ -347,7 +430,7 @@ export default function ActiveBuildersTab({
                         type="button"
                         className="ll-btn p"
                         style={{ height: 34, padding: '0 12px', fontSize: 12 }}
-                        onClick={() => onOpenTree(b, 'builders')}
+                        onClick={() => onOpenTree?.(b, 'builders')}
                       >
                         <TreePine size={14} /><span>View Tree</span>
                       </button>
@@ -355,7 +438,7 @@ export default function ActiveBuildersTab({
                         type="button"
                         className="ll-btn"
                         style={{ height: 34, padding: '0 10px', fontSize: 12 }}
-                        onClick={() => onOpenProfile(b)}
+                        onClick={() => onOpenProfile?.(b)}
                       >
                         <span>Profile</span>
                       </button>
@@ -371,7 +454,7 @@ export default function ActiveBuildersTab({
               ? 'Your group is still updating...'
               : isViewingPastMonth && !payload.hasSnapshotData
                 ? `No locked snapshot available for ${formatMonthKeyLabel(monthKey)}.`
-                : `No active dual-leg builders found in Leg ${currentLegMeta?.leg || 'A'} for ${formatMonthKeyLabel(monthKey)}.`}
+                : `No active dual-leg builders found in Leg ${currentLegCode} for ${formatMonthKeyLabel(monthKey)}.`}
           </div>
         )}
 

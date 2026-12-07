@@ -1,15 +1,21 @@
 ﻿import React, { useState, useMemo, useEffect, useCallback, useRef, memo } from 'react';
 import { Search, Phone, MessageCircle, X, RotateCw } from 'lucide-react';
 
-const INITIAL_RENDER_CHUNK = 40;
-const RENDER_STEP = 40;
-const REFRESH_GUARD_MS = 1200;
+const INITIAL_RENDER_CHUNK = 100;
+const RENDER_STEP = 100;
+const REFRESH_GUARD_MS = 800;
 
 const toWhatsappNumber = (m) => {
   const d = String(m || '').replace(/\D/g, '');
   if (d.length === 10) return `91${d}`;
   return d.length >= 11 ? d : '';
 };
+
+const normalizeLegCode = (val) =>
+  String(val || '')
+    .toUpperCase()
+    .replace(/^LEG\s*/i, '')
+    .trim();
 
 const PurchaserRow = memo(function PurchaserRow({ p, Avatar, colors, formatNumber }) {
   const wa = toWhatsappNumber(p.mobile_no);
@@ -44,7 +50,7 @@ const PurchaserRow = memo(function PurchaserRow({ p, Avatar, colors, formatNumbe
           <div style={{ fontSize: 12, fontWeight: 800, color: colors.green, marginTop: 2 }}>
             Self {formatNumber(p.self_pv)} PV
             <span style={{ color: colors.mu, fontWeight: 600, marginLeft: 6 }}>
-              - ₹ {formatNumber(p.repurchase_amt)}
+              • ₹ {formatNumber(p.repurchase_amt)}
             </span>
           </div>
         </div>
@@ -110,16 +116,33 @@ export default function ActivePurchasersDrawer({
     onRefresh(true);
   }, [loading, onRefresh]);
 
+  const allPurchasers = useMemo(
+    () => (Array.isArray(payload?.data) ? payload.data : []),
+    [payload]
+  );
+
   const filteredPurchasers = useMemo(() => {
     if (!open) return [];
     let base = [];
+
     if (leg === 'all') {
-      base = Array.isArray(payload?.data) ? payload.data : [];
+      base = allPurchasers;
     } else if (leg === 'SELF') {
-      base = payload?.selfPurchaser ? [payload.selfPurchaser] : [];
+      base = payload?.selfPurchaser
+        ? [payload.selfPurchaser]
+        : allPurchasers.filter((p) => normalizeLegCode(p.root_leg || p.leg_type) === 'SELF');
     } else {
-      base = Array.isArray(payload?.byLeg?.[leg]) ? payload.byLeg[leg] : [];
+      const targetCode = normalizeLegCode(leg);
+      const fromMap = payload?.byLeg?.[leg] || payload?.byLeg?.[targetCode];
+      if (Array.isArray(fromMap) && fromMap.length > 0) {
+        base = fromMap;
+      } else {
+        base = allPurchasers.filter(
+          (p) => normalizeLegCode(p.root_leg || p.leg_type) === targetCode
+        );
+      }
     }
+
     const q = searchQuery.trim().toLowerCase();
     if (!q) return base;
     return base.filter((p) =>
@@ -127,7 +150,7 @@ export default function ActivePurchasersDrawer({
         .toLowerCase()
         .includes(q)
     );
-  }, [open, payload, leg, searchQuery]);
+  }, [open, payload, allPurchasers, leg, searchQuery]);
 
   const visiblePurchasers = useMemo(
     () => filteredPurchasers.slice(0, visibleLimit),
@@ -138,7 +161,7 @@ export default function ActivePurchasersDrawer({
     (e) => {
       const el = e.currentTarget;
       if (visibleLimit >= filteredPurchasers.length) return;
-      if (el.scrollTop + el.clientHeight >= el.scrollHeight - 140) {
+      if (el.scrollTop + el.clientHeight >= el.scrollHeight - 160) {
         setVisibleLimit((prev) => Math.min(prev + RENDER_STEP, filteredPurchasers.length));
       }
     },
@@ -147,8 +170,9 @@ export default function ActivePurchasersDrawer({
 
   if (!open) return null;
 
-  const hasPayloadCount = typeof payload?.totalActivePurchasers === 'number';
-  const totalCount = hasPayloadCount ? payload.totalActivePurchasers : activeCount;
+  const totalAllCount = allPurchasers.length > 0
+    ? allPurchasers.length
+    : Number(payload?.totalActivePurchasers ?? activeCount ?? 0);
   const remainingCount = Math.max(0, filteredPurchasers.length - visiblePurchasers.length);
 
   return (
@@ -157,7 +181,7 @@ export default function ActivePurchasersDrawer({
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 12 }}>
           <div>
             <div style={{ fontSize: 17, fontWeight: 800 }}>
-              Active Purchasers ({formatNumber(totalCount)})
+              Active Purchasers ({formatNumber(filteredPurchasers.length)})
             </div>
             <div style={{ fontSize: 12, color: colors.mu, marginTop: 2 }}>
               {isViewingPastMonth ? `History: ${formatMonthKeyLabel(monthKey)}` : `Current Month: ${formatMonthKeyLabel(monthKey)}`}
@@ -191,20 +215,27 @@ export default function ActivePurchasersDrawer({
               onClick={() => onLegChange('all')}
             >
               <span>All</span>
-              <span className="cnt">{formatNumber(totalCount)}</span>
+              <span className="cnt">{formatNumber(totalAllCount)}</span>
             </button>
-            {(payload?.rootLegs || []).map((rl) => (
-              <button
-                key={rl.leg}
-                type="button"
-                className={`ll-legpill${leg === rl.leg ? ' on' : ''}`}
-                style={{ height: 34, padding: '0 12px', fontSize: 12.5 }}
-                onClick={() => onLegChange(rl.leg)}
-              >
-                <span>Leg {rl.leg}</span>
-                <span className="cnt">{formatNumber(rl.active_purchasers)}</span>
-              </button>
-            ))}
+            {(payload?.rootLegs || []).map((rl) => {
+              const code = normalizeLegCode(rl.leg);
+              const legListCount = allPurchasers.filter(
+                (p) => normalizeLegCode(p.root_leg || p.leg_type) === code
+              ).length;
+              const pillCount = legListCount > 0 ? legListCount : Number(rl.active_purchasers || 0);
+              return (
+                <button
+                  key={rl.leg}
+                  type="button"
+                  className={`ll-legpill${leg === rl.leg ? ' on' : ''}`}
+                  style={{ height: 34, padding: '0 12px', fontSize: 12.5 }}
+                  onClick={() => onLegChange(rl.leg)}
+                >
+                  <span>Leg {rl.leg}</span>
+                  <span className="cnt">{formatNumber(pillCount)}</span>
+                </button>
+              );
+            })}
             {payload?.selfPurchased && (
               <button
                 type="button"

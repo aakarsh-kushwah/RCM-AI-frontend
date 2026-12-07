@@ -8,7 +8,6 @@ import { getTreeChildren, getMemberFullProfile, searchLifelines } from '../../se
 import BrandLogo from '../BrandLogo/BrandLogo';
 import './TeamTree.css';
 
-
 const COLORS = { green: '#12A35E', red: '#E03655', slate: '#9AA3BD', mu: '#6B7296' };
 const SOFT = { g: 'rgba(18,163,94,.16)', n: 'rgba(154,163,189,.22)', r: 'rgba(224,54,85,.16)' };
 const BOX_BG = { g: '#F0FDF4', n: '#F1F5F9', r: '#FEF2F2' };
@@ -29,9 +28,6 @@ const SKIPPED = Symbol('skipped');
 const PHOTO_ORIGIN = 'https://www.rcmworld.com';
 const HINT_KEY = 'tdt_hint_hidden';
 
-// ---------------------------------------------------------------------------
-// Helpers & Month-Aware API Adapters
-// ---------------------------------------------------------------------------
 const numberFmt = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
 const formatNumber = (v) => numberFmt.format(Number(v || 0));
 const nid = (n) => String(n?.buyer_id ?? n?.buyerId ?? n?.distno ?? n?.id ?? '');
@@ -100,9 +96,18 @@ async function fetchTreeChildrenByMonth(rootId, parentId, monthKey, isPastMonth)
   if (!isPastMonth) {
     return getTreeChildren(rootId, parentId);
   }
-  return fetchLifelinesJson(
-    `/lifelines/tree-children?buyerId=${encodeURIComponent(rootId)}&parentId=${encodeURIComponent(parentId)}&monthKey=${encodeURIComponent(monthKey)}`
-  );
+  try {
+    return await fetchLifelinesJson(
+      `/lifelines/tree-children?buyerId=${encodeURIComponent(rootId)}&parentId=${encodeURIComponent(parentId)}&monthKey=${encodeURIComponent(monthKey)}`
+    );
+  } catch (err) {
+    if (err?.status === 404) {
+      return fetchLifelinesJson(
+        `/lifelines/children/${encodeURIComponent(rootId)}?parentId=${encodeURIComponent(parentId)}&monthKey=${encodeURIComponent(monthKey)}`
+      );
+    }
+    throw err;
+  }
 }
 
 async function fetchMemberProfileByMonth(rootId, memberId, monthKey, isPastMonth) {
@@ -257,9 +262,6 @@ const makeLimiter = (max) => {
 };
 const limitTreeCalls = makeLimiter(MAX_PARALLEL);
 
-// ---------------------------------------------------------------------------
-// Background scanner (scans non-terminated members only)
-// ---------------------------------------------------------------------------
 function useCrawler(ensureKids, sessionRef) {
   const [state, setState] = useState({ running: false, count: 0, level: 0, truncated: false, failed: 0, version: 0 });
   const membersRef = useRef([]);
@@ -297,33 +299,39 @@ function useCrawler(ensureKids, sessionRef) {
     indexRef.current = index;
 
     const queue = isTerminatedNode(head) ? [] : [{ node: head, depth: 0, leg: -1 }];
-    let active = 0;
-    let failed = 0;
-    let maxLevel = 0;
-    let truncated = false;
-    let done = false;
+    const meta = { active: 0, failed: 0, maxLevel: 0, truncated: false, done: false };
 
     const alive = () => token === tokenRef.current && sid === sessionRef.current;
     const publish = (running) => {
       verRef.current += 1;
-      setState({ running, count: members.length, level: maxLevel, truncated, failed, version: verRef.current });
+      setState({
+        running,
+        count: members.length,
+        level: meta.maxLevel,
+        truncated: meta.truncated,
+        failed: meta.failed,
+        version: verRef.current
+      });
     };
     const schedule = () => {
       if (timerRef.current) return;
-      timerRef.current = setTimeout(() => { timerRef.current = null; if (alive() && !done) publish(true); }, PUBLISH_MS);
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        if (alive() && !meta.done) publish(true);
+      }, PUBLISH_MS);
     };
     const expandable = (n) => !isTerminatedNode(n) && (
       n.has_children || Number(n.children_count) > 0
       || (n.has_children === undefined && n.children_count === undefined)
     );
 
-    const run = async (item) => {
+    const runOne = async (item) => {
       const pid = nid(item.node);
       const kids = await ensureRef.current(pid, 'lo', alive);
       if (!alive()) return;
-      if (!kids) { failed += 1; return; }
+      if (!kids) { meta.failed += 1; return; }
       for (let i = 0; i < kids.length; i += 1) {
-        if (members.length >= MAX_CRAWL) { truncated = true; break; }
+        if (members.length >= MAX_CRAWL) { meta.truncated = true; break; }
         const k = kids[i];
         if (isTerminatedNode(k)) continue;
         const id = nid(k);
@@ -334,22 +342,26 @@ function useCrawler(ensureKids, sessionRef) {
         const entry = { id, node: k, parentId: pid, depth, leg, pv: getPv(k), key: st.key, nameLc: String(k.name || '').toLowerCase() };
         members.push(entry);
         index.set(id, entry);
-        if (depth > maxLevel) maxLevel = depth;
+        if (depth > meta.maxLevel) meta.maxLevel = depth;
         if (expandable(k)) queue.push({ node: k, depth, leg });
       }
     };
 
     const pump = () => {
-      if (!alive() || done) return;
-      while (active < CRAWL_WORKERS && queue.length && !truncated) {
+      if (!alive() || meta.done) return;
+      while (meta.active < CRAWL_WORKERS && queue.length && !meta.truncated) {
         const item = queue.shift();
-        active += 1;
-        run(item)
-          .catch(() => { failed += 1; })
-          .finally(() => { active -= 1; schedule(); pump(); });
+        meta.active += 1;
+        runOne(item)
+          .catch(() => { meta.failed += 1; })
+          .finally(() => {
+            meta.active -= 1;
+            schedule();
+            pump();
+          });
       }
-      if (!active && (!queue.length || truncated)) {
-        done = true;
+      if (!meta.active && (!queue.length || meta.truncated)) {
+        meta.done = true;
         clearTimeout(timerRef.current);
         timerRef.current = null;
         publish(false);
@@ -365,9 +377,6 @@ function useCrawler(ensureKids, sessionRef) {
   return { state, membersRef, indexRef, start, stop, reset };
 }
 
-// ---------------------------------------------------------------------------
-// Small shared pieces
-// ---------------------------------------------------------------------------
 const Avatar = memo(function Avatar({ name, id, photoUrl, color, size = 56, fontSize = 16 }) {
   const [failed, setFailed] = useState(false);
   const src = useMemo(() => cleanUrl(photoUrl), [photoUrl]);
@@ -403,9 +412,6 @@ const Mix = memo(function Mix({ kids, hideTerminated = false }) {
   );
 });
 
-// ---------------------------------------------------------------------------
-// Tree pieces
-// ---------------------------------------------------------------------------
 const Branch = ({ index, count }) => (
   <>
     {count > 1 && <div className={`tdt-hl${index === 0 ? ' f' : ''}${index === count - 1 ? ' l' : ''}`} />}
@@ -535,9 +541,6 @@ function DepthRail({ trail, idx, onChange }) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Legs view
-// ---------------------------------------------------------------------------
 const STATUS_CHIPS = [
   { key: 'g', label: 'Purchased', color: COLORS.green },
   { key: 'n', label: '0 PV', color: COLORS.slate }
@@ -640,9 +643,6 @@ const LegsGallery = memo(function LegsGallery({ kids, onOpen, onExplore }) {
   );
 });
 
-// ---------------------------------------------------------------------------
-// Find members: background scan + virtual list (non-terminated only)
-// ---------------------------------------------------------------------------
 const PV_PRESETS = [
   { label: 'Any', op: 'eq', pv: '' },
   { label: 'Purchased', op: 'ge', pv: '1' },
@@ -924,9 +924,6 @@ function LegExplorer({ focus, legs, initial, crawler, monthLabel, onClose, onLoc
   );
 }
 
-// ---------------------------------------------------------------------------
-// Member profile
-// ---------------------------------------------------------------------------
 function MemberSheet({ member, monthLabel, onClose }) {
   const terminated = isTerminatedNode(member);
   const phone = terminated ? '' : toWhatsappNumber(member.mobile || member.mobile_no);
@@ -971,9 +968,6 @@ function MemberSheet({ member, monthLabel, onClose }) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Main screen
-// ---------------------------------------------------------------------------
 export default function TreestructureUI({
   buyerId,
   rootInfo,

@@ -2,12 +2,53 @@ import React, { useState, useEffect, useRef, useCallback, useMemo, memo } from '
 import { Search } from 'lucide-react';
 import './ReportsTab.css';
 
-const BATCH_SIZE = 25;
+const BATCH_SIZE = 50;
+const CRAWL_POLL_MS = 25000;
 
-const getRowSelectedPv = (row, m) => Number(row?.monthly_pv?.[m] ?? row?.current_month_pv ?? 0);
-const getRowSelectedAmt = (row, m) => Number(row?.monthly_purchase_amt?.[m] ?? row?.repurchase_amt ?? 0);
-const matchesLeg = (row, letter) =>
-  String(row?.leg_type || '').replace(/^leg\s*/i, '').trim().toUpperCase() === String(letter).toUpperCase();
+const toNum = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+};
+
+const pickMonthMapVal = (map, key) => {
+  if (!map || typeof map !== 'object' || !key) return undefined;
+  if (map[key] !== undefined && map[key] !== null) return map[key];
+  const foundKey = Object.keys(map).find((k) => k.startsWith(String(key)));
+  return foundKey !== undefined ? map[foundKey] : undefined;
+};
+
+const getRowSelectedPv = (row, preferredMonth, fallbackMonth) => {
+  if (!row) return 0;
+  const map = row.monthly_pv && typeof row.monthly_pv === 'object' ? row.monthly_pv : null;
+  const pVal = pickMonthMapVal(map, preferredMonth);
+  if (pVal !== undefined && pVal !== null && toNum(pVal) > 0) return toNum(pVal);
+  const fVal = pickMonthMapVal(map, fallbackMonth);
+  if (fVal !== undefined && fVal !== null && toNum(fVal) > 0) return toNum(fVal);
+  return toNum(row.current_month_pv ?? row.pv ?? row.month_pv ?? 0);
+};
+
+const getRowSelectedAmt = (row, preferredMonth, fallbackMonth) => {
+  if (!row) return 0;
+  const map =
+    row.monthly_purchase_amt && typeof row.monthly_purchase_amt === 'object'
+      ? row.monthly_purchase_amt
+      : null;
+  const pVal = pickMonthMapVal(map, preferredMonth);
+  if (pVal !== undefined && pVal !== null && toNum(pVal) > 0) return toNum(pVal);
+  const fVal = pickMonthMapVal(map, fallbackMonth);
+  if (fVal !== undefined && fVal !== null && toNum(fVal) > 0) return toNum(fVal);
+  return toNum(row.repurchase_amt ?? row.purchase_amt ?? row.amt ?? 0);
+};
+
+const matchesLeg = (row, letter) => {
+  const target = String(letter || '').replace(/^leg\s*/i, '').trim().toUpperCase();
+  const rowLeg = String(row?.leg_type || row?.root_leg || '')
+    .replace(/^leg\s*/i, '')
+    .trim()
+    .toUpperCase();
+  return rowLeg === target;
+};
+
 const isTerminatedRow = (row) =>
   Number(row?.status) === 0 || String(row?.statusLabel || '').toUpperCase() === 'TERMINATED';
 
@@ -18,22 +59,31 @@ const ReportRow = memo(function ReportRow({ row, pv, amt, rank, onOpen, formatNu
       role="button"
       tabIndex={0}
       onClick={() => onOpen(row)}
-      onKeyDown={(e) => { if (e.key === 'Enter') onOpen(row); }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') onOpen(row);
+      }}
     >
       <div className="rp-who">
         <div className="rp-rank">{rank}</div>
         <div style={{ minWidth: 0 }}>
-          <div className="rp-nm" title={row.name}>{row.name || `Associate #${row.buyer_id}`}</div>
+          <div className="rp-nm" title={row.name}>
+            {row.name || `Associate #${row.buyer_id}`}
+          </div>
           <div className="rp-meta">
             <span>ID {row.buyer_id}</span>
-            {row.leg_type && <span className="lg">{row.leg_type}</span>}
+            {(row.leg_type || row.root_leg) && (
+              <span className="lg">{row.leg_type || row.root_leg}</span>
+            )}
             {row.district && <span className="dist">{row.district}</span>}
           </div>
         </div>
       </div>
 
       <div className="rp-main" title={`${formatNumber(pv)} PV • ₹ ${formatNumber(amt)}`}>
-        <div className="pv">{formatCompactIndian(pv, { compactFrom: 1e7 })}<small>PV</small></div>
+        <div className="pv">
+          {formatCompactIndian(pv, { compactFrom: 1e7 })}
+          <small>PV</small>
+        </div>
         <div className="amt">₹ {formatCompactIndian(amt, { compactFrom: 1e7 })}</div>
       </div>
     </div>
@@ -69,6 +119,7 @@ export default function ReportsTab({
 
   const reqRef = useRef(0);
   const lastFetchKeyRef = useRef('');
+  const prevCrawlRunningRef = useRef(crawlRunning);
   const swipeRef = useRef({ x: 0, y: 0, active: false });
   const trackRef = useRef(null);
   const sentinelRef = useRef(null);
@@ -76,71 +127,108 @@ export default function ReportsTab({
   useEffect(() => {
     const q = searchInput.trim();
     const isServerQuery = /(pv|terminated|inactive|greater|less|above|below|>|<|leg\s+[a-z])/i.test(q);
-    const t = setTimeout(() => setServerQuery(isServerQuery ? q : ''), 350);
+    const t = setTimeout(() => setServerQuery(isServerQuery ? q : ''), 300);
     return () => clearTimeout(t);
   }, [searchInput]);
 
-  const loadMatrix = useCallback(async ({ force = false } = {}) => {
-    if (!buyerId) {
-      lastFetchKeyRef.current = '';
-      setRows([]);
-      setMonths([]);
-      return;
-    }
-    const fetchKey = `${buyerId}|${monthKey || ''}|${serverQuery || 'all'}|${apiRoot}`;
-    if (!force && lastFetchKeyRef.current === fetchKey) return;
-    lastFetchKeyRef.current = fetchKey;
-
-    const rid = ++reqRef.current;
-    setLoading(true);
-    try {
-      const token = typeof getToken === 'function' ? getToken() : '';
-      const headers = { 'Content-Type': 'application/json' };
-      if (token) {
-        headers['x-lifelines-token'] = token;
-        headers.Authorization = `Bearer ${token}`;
-      }
-      const qs = new URLSearchParams({
-        buyerId: String(buyerId),
-        query: serverQuery || 'all',
-        monthKey: String(monthKey || ''),
-        limit: '10000'
-      });
-      const res = await fetch(`${apiRoot}/lifelines/assistant-query?${qs.toString()}`, {
-        method: 'GET',
-        headers,
-        credentials: 'include',
-        cache: 'no-store'
-      });
-      if (rid !== reqRef.current) return;
-      if (res.status === 401) {
-        onSessionExpired?.();
-        return;
-      }
-      const json = await res.json().catch(() => null);
-      if (rid !== reqRef.current) return;
-      if (json?.success && Array.isArray(json.data)) {
-        setRows(json.data);
-        setVisibleCount(BATCH_SIZE);
-        if (Array.isArray(json.months) && json.months.length > 0) {
-          setMonths(json.months);
-        }
-      } else {
-        setRows([]);
-      }
-    } catch (e) {
-      if (rid === reqRef.current) {
+  const loadMatrix = useCallback(
+    async ({ force = false, silent = false } = {}) => {
+      if (!buyerId) {
         lastFetchKeyRef.current = '';
         setRows([]);
+        setMonths([]);
+        return;
       }
-    } finally {
-      if (rid === reqRef.current) setLoading(false);
-    }
-  }, [buyerId, monthKey, serverQuery, apiRoot, getToken, onSessionExpired]);
+      const cleanRoot = String(apiRoot || '/api').replace(/\/+$/, '');
+      const cleanMonth = String(monthKey || '').trim();
+      const activeLegParam = legFilter && legFilter !== 'all' ? String(legFilter).trim().toUpperCase() : '';
+      const fetchKey = `${buyerId}|${cleanMonth}|${activeLegParam || 'ALL'}|${serverQuery || 'all'}|${cleanRoot}`;
+
+      if (!force && lastFetchKeyRef.current === fetchKey) return;
+      lastFetchKeyRef.current = fetchKey;
+
+      const rid = ++reqRef.current;
+      if (!silent) setLoading(true);
+
+      try {
+        const token = typeof getToken === 'function' ? getToken() : '';
+        const headers = { 'Content-Type': 'application/json' };
+        if (token) {
+          headers['x-lifelines-token'] = token;
+          headers.Authorization = `Bearer ${token}`;
+        }
+
+        const params = {
+          buyerId: String(buyerId),
+          query: serverQuery || 'all',
+          limit: '5000'
+        };
+        if (cleanMonth) {
+          params.monthKey = cleanMonth;
+        }
+        if (activeLegParam) {
+          params.leg = activeLegParam;
+        }
+
+        const qs = new URLSearchParams(params);
+        const res = await fetch(`${cleanRoot}/lifelines/assistant-query?${qs.toString()}`, {
+          method: 'GET',
+          headers,
+          credentials: 'include',
+          cache: 'no-store'
+        });
+
+        if (rid !== reqRef.current) return;
+        if (res.status === 401) {
+          onSessionExpired?.();
+          return;
+        }
+
+        const json = await res.json().catch(() => null);
+        if (rid !== reqRef.current) return;
+
+        if (json?.success && Array.isArray(json.data)) {
+          setRows(json.data);
+          if (Array.isArray(json.months) && json.months.length > 0) {
+            setMonths(json.months);
+          }
+        } else if (!silent) {
+          setRows([]);
+        }
+      } catch (e) {
+        if (rid === reqRef.current) {
+          lastFetchKeyRef.current = '';
+          if (!silent) setRows([]);
+        }
+      } finally {
+        if (rid === reqRef.current && !silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [buyerId, monthKey, legFilter, serverQuery, apiRoot, getToken, onSessionExpired]
+  );
 
   useEffect(() => {
-    loadMatrix();
+    loadMatrix({ force: false, silent: false });
   }, [loadMatrix]);
+
+  useEffect(() => {
+    const wasRunning = prevCrawlRunningRef.current;
+    prevCrawlRunningRef.current = crawlRunning;
+
+    if (wasRunning && !crawlRunning && buyerId) {
+      loadMatrix({ force: true, silent: true });
+    }
+
+    if (!crawlRunning || !buyerId) return undefined;
+
+    const timer = setInterval(() => {
+      loadMatrix({ force: true, silent: true });
+    }, CRAWL_POLL_MS);
+
+    return () => clearInterval(timer);
+  }, [crawlRunning, buyerId, loadMatrix]);
 
   const monthOptions = useMemo(() => {
     const list = [];
@@ -165,19 +253,25 @@ export default function ReportsTab({
     return idx >= 0 ? idx : 0;
   }, [monthOptions, monthKey]);
 
-  const pickMonth = useCallback((opt) => {
-    if (!opt) return;
-    setSelectedYear(opt.year);
-    setSelectedMonth(opt.month);
-    setVisibleCount(BATCH_SIZE);
-  }, [setSelectedYear, setSelectedMonth]);
+  const pickMonth = useCallback(
+    (opt) => {
+      if (!opt) return;
+      setSelectedYear(opt.year);
+      setSelectedMonth(opt.month);
+      setVisibleCount(BATCH_SIZE);
+    },
+    [setSelectedYear, setSelectedMonth]
+  );
 
-  const shiftMonth = useCallback((delta) => {
-    const nextIdx = activeMonthIdx + delta;
-    if (nextIdx >= 0 && nextIdx < monthOptions.length) {
-      pickMonth(monthOptions[nextIdx]);
-    }
-  }, [activeMonthIdx, monthOptions, pickMonth]);
+  const shiftMonth = useCallback(
+    (delta) => {
+      const nextIdx = activeMonthIdx + delta;
+      if (nextIdx >= 0 && nextIdx < monthOptions.length) {
+        pickMonth(monthOptions[nextIdx]);
+      }
+    },
+    [activeMonthIdx, monthOptions, pickMonth]
+  );
 
   useEffect(() => {
     const activeEl = trackRef.current?.querySelector('[aria-selected="true"]');
@@ -187,29 +281,44 @@ export default function ReportsTab({
   }, [monthKey]);
 
   const primaryMonth = months[0] || '';
+  const effectiveMonth = String(monthKey || primaryMonth || '');
   const explicitlyWantsTerminated = /\bterminated\b/i.test(searchInput);
 
-  // Exclude terminated members by default so no UI/filter resources are spent on them
   const buyersInMonth = useMemo(
-    () => rows.filter((r) => {
-      if (!explicitlyWantsTerminated && isTerminatedRow(r)) return false;
-      return getRowSelectedPv(r, primaryMonth) > 0;
-    }),
-    [rows, primaryMonth, explicitlyWantsTerminated]
+    () =>
+      rows.filter((r) => {
+        if (!explicitlyWantsTerminated && isTerminatedRow(r)) return false;
+        const pv = getRowSelectedPv(r, effectiveMonth, primaryMonth);
+        const amt = getRowSelectedAmt(r, effectiveMonth, primaryMonth);
+        return pv > 0 || amt > 0;
+      }),
+    [rows, effectiveMonth, primaryMonth, explicitlyWantsTerminated]
   );
 
   const legOptions = useMemo(() => {
-    const allBuyersPv = buyersInMonth.reduce((s, r) => s + getRowSelectedPv(r, primaryMonth), 0);
-    const allBuyersAmt = buyersInMonth.reduce((s, r) => s + getRowSelectedAmt(r, primaryMonth), 0);
+    const allBuyersPv = buyersInMonth.reduce(
+      (s, r) => s + getRowSelectedPv(r, effectiveMonth, primaryMonth),
+      0
+    );
+    const allBuyersAmt = buyersInMonth.reduce(
+      (s, r) => s + getRowSelectedAmt(r, effectiveMonth, primaryMonth),
+      0
+    );
 
     const perLegs = directLegs.map((l, i) => {
       const letter = l.leg || String.fromCharCode(65 + i);
       const legRows = buyersInMonth.filter((r) => matchesLeg(r, letter));
-      const rowsPv = legRows.reduce((s, r) => s + getRowSelectedPv(r, primaryMonth), 0);
-      const rowsAmt = legRows.reduce((s, r) => s + getRowSelectedAmt(r, primaryMonth), 0);
-      const officialPv = Number(l.total_leg_subtree_pv ?? l.pv ?? 0);
-      const officialAmt = Number(l.total_leg_repurchase_amt ?? l.repurchase_amt ?? 0);
-      const officialBuyers = Number(l.active_purchasers ?? l.active_members ?? 0);
+      const rowsPv = legRows.reduce(
+        (s, r) => s + getRowSelectedPv(r, effectiveMonth, primaryMonth),
+        0
+      );
+      const rowsAmt = legRows.reduce(
+        (s, r) => s + getRowSelectedAmt(r, effectiveMonth, primaryMonth),
+        0
+      );
+      const officialPv = toNum(l.total_leg_subtree_pv ?? l.pv ?? 0);
+      const officialAmt = toNum(l.total_leg_repurchase_amt ?? l.repurchase_amt ?? 0);
+      const officialBuyers = toNum(l.active_purchasers ?? l.active_members ?? 0);
 
       return {
         leg: letter,
@@ -224,33 +333,45 @@ export default function ReportsTab({
       {
         leg: 'all',
         label: 'All',
-        count: Math.max(activeCount, buyersInMonth.length),
-        pv: Math.max(Number(totalNetworkPv || 0), allBuyersPv),
-        amt: Math.max(Number(totalTeamRepurchaseAmt || 0), allBuyersAmt)
+        count: Math.max(toNum(activeCount), buyersInMonth.length),
+        pv: Math.max(toNum(totalNetworkPv), allBuyersPv),
+        amt: Math.max(toNum(totalTeamRepurchaseAmt), allBuyersAmt)
       },
       ...perLegs
     ];
-  }, [buyersInMonth, primaryMonth, directLegs, activeCount, totalNetworkPv, totalTeamRepurchaseAmt]);
+  }, [
+    buyersInMonth,
+    effectiveMonth,
+    primaryMonth,
+    directLegs,
+    activeCount,
+    totalNetworkPv,
+    totalTeamRepurchaseAmt
+  ]);
 
   const filteredRows = useMemo(() => {
-    const legFiltered = legFilter === 'all'
-      ? buyersInMonth
-      : buyersInMonth.filter((r) => matchesLeg(r, legFilter));
+    const legFiltered =
+      legFilter === 'all'
+        ? buyersInMonth
+        : buyersInMonth.filter((r) => matchesLeg(r, legFilter));
 
     const q = searchInput.trim().toLowerCase();
     const isServerQuery = /(pv|terminated|inactive|greater|less|above|below|>|<|leg\s+[a-z])/i.test(q);
-    const searched = (!q || isServerQuery)
-      ? legFiltered
-      : legFiltered.filter((r) =>
-          `${r.buyer_id} ${r.name || ''} ${r.mobile_no || ''} ${r.district || ''} ${r.leg_type || ''}`
-            .toLowerCase()
-            .includes(q)
-        );
+    const searched =
+      !q || isServerQuery
+        ? legFiltered
+        : legFiltered.filter((r) =>
+            `${r.buyer_id} ${r.name || ''} ${r.mobile_no || ''} ${r.district || ''} ${r.leg_type || ''}`
+              .toLowerCase()
+              .includes(q)
+          );
 
     return [...searched].sort(
-      (a, b) => getRowSelectedPv(b, primaryMonth) - getRowSelectedPv(a, primaryMonth)
+      (a, b) =>
+        getRowSelectedPv(b, effectiveMonth, primaryMonth) -
+        getRowSelectedPv(a, effectiveMonth, primaryMonth)
     );
-  }, [buyersInMonth, legFilter, searchInput, primaryMonth]);
+  }, [buyersInMonth, legFilter, searchInput, effectiveMonth, primaryMonth]);
 
   useEffect(() => {
     setVisibleCount(BATCH_SIZE);
@@ -285,10 +406,13 @@ export default function ReportsTab({
   );
 
   const totals = useMemo(() => {
-    const listTotals = filteredRows.reduce((acc, r) => ({
-      pv: acc.pv + getRowSelectedPv(r, primaryMonth),
-      amt: acc.amt + getRowSelectedAmt(r, primaryMonth)
-    }), { pv: 0, amt: 0 });
+    const listTotals = filteredRows.reduce(
+      (acc, r) => ({
+        pv: acc.pv + getRowSelectedPv(r, effectiveMonth, primaryMonth),
+        amt: acc.amt + getRowSelectedAmt(r, effectiveMonth, primaryMonth)
+      }),
+      { pv: 0, amt: 0 }
+    );
     const hasSearch = Boolean(searchInput.trim());
     if (!hasSearch && activeLegOption) {
       return {
@@ -298,7 +422,7 @@ export default function ReportsTab({
       };
     }
     return { pv: listTotals.pv, amt: listTotals.amt, buyers: filteredRows.length };
-  }, [filteredRows, primaryMonth, searchInput, activeLegOption]);
+  }, [filteredRows, effectiveMonth, primaryMonth, searchInput, activeLegOption]);
 
   const onTouchStart = (e) => {
     if (!e.touches?.[0]) return;
@@ -416,8 +540,8 @@ export default function ReportsTab({
               <ReportRow
                 key={row.buyer_id}
                 row={row}
-                pv={getRowSelectedPv(row, primaryMonth)}
-                amt={getRowSelectedAmt(row, primaryMonth)}
+                pv={getRowSelectedPv(row, effectiveMonth, primaryMonth)}
+                amt={getRowSelectedAmt(row, effectiveMonth, primaryMonth)}
                 rank={i + 1}
                 onOpen={onOpenMember}
                 formatNumber={formatNumber}

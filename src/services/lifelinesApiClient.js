@@ -1,4 +1,4 @@
-/**
+﻿/**
  * @file lifelinesApiClient.js
  * @description API client for Lifelines backend. Auto-injects x-lifelines-token if available.
  */
@@ -22,6 +22,8 @@ const getLifelinesToken = getToken;
 const setLifelinesToken = setToken;
 const clearLifelinesToken = clearToken;
 
+const inflightGets = new Map();
+
 /**
  * Creates an instance of the Lifelines API client with configurable onUnauthorized handler.
  */
@@ -32,6 +34,7 @@ function createLifelinesApi(baseUrl = API_BASE, { onUnauthorized } = {}) {
 
   async function request(path, options = {}) {
     const token = getToken();
+    const method = (options.method || 'GET').toUpperCase();
     const headers = {
       'Content-Type': 'application/json',
       ...(options.headers || {})
@@ -44,36 +47,54 @@ function createLifelinesApi(baseUrl = API_BASE, { onUnauthorized } = {}) {
 
     const cleanPath = path.startsWith('/') ? path : `/${path}`;
     const url = `${prefix}${cleanPath}`;
+    const dedupeKey = method === 'GET' ? `${url}::${token || ''}` : null;
 
-    try {
-      const response = await fetch(url, {
-        ...options,
-        headers
-      });
-
-      const isJson = response.headers.get('content-type')?.includes('application/json');
-      const data = isJson ? await response.json() : await response.text();
-
-      if (!response.ok) {
-        if (response.status === 401) {
-          clearToken();
-          if (typeof onUnauthorized === 'function') {
-            onUnauthorized();
-          }
-        }
-        const err = new Error(data?.message || response.statusText || 'Request failed');
-        err.status = response.status;
-        err.data = data;
-        throw err;
-      }
-
-      return data;
-    } catch (error) {
-      if (error.status === 401 && typeof onUnauthorized === 'function') {
-        onUnauthorized();
-      }
-      throw error;
+    if (dedupeKey && inflightGets.has(dedupeKey)) {
+      return inflightGets.get(dedupeKey);
     }
+
+    const exec = (async () => {
+      try {
+        const response = await fetch(url, {
+          ...options,
+          method,
+          headers
+        });
+
+        const isJson = response.headers.get('content-type')?.includes('application/json');
+        const data = isJson ? await response.json() : await response.text();
+
+        if (!response.ok) {
+          if (response.status === 401) {
+            clearToken();
+            if (typeof onUnauthorized === 'function') {
+              onUnauthorized();
+            }
+          }
+          const err = new Error(data?.message || response.statusText || 'Request failed');
+          err.status = response.status;
+          err.data = data;
+          throw err;
+        }
+
+        return data;
+      } catch (error) {
+        if (error.status === 401 && typeof onUnauthorized === 'function') {
+          onUnauthorized();
+        }
+        throw error;
+      } finally {
+        if (dedupeKey && inflightGets.get(dedupeKey) === exec) {
+          inflightGets.delete(dedupeKey);
+        }
+      }
+    })();
+
+    if (dedupeKey) {
+      inflightGets.set(dedupeKey, exec);
+    }
+
+    return exec;
   }
 
   return {
@@ -112,7 +133,31 @@ const logoutLifelines = async () => {
   }
 };
 
-const getLifelinesOverview = (buyerId) => defaultApi.get(`/overview/${buyerId}`);
+const getLifelinesOverview = (buyerId, monthKey, opts) => {
+  const qs = monthKey ? `?monthKey=${encodeURIComponent(monthKey)}` : '';
+  return defaultApi.get(`/overview/${buyerId}${qs}`, opts);
+};
+
+const getActivePurchasers = (buyerId, { monthKey, leg, page = 1, limit = 5000 } = {}, opts) => {
+  const parts = [];
+  if (monthKey) parts.push(`monthKey=${encodeURIComponent(monthKey)}`);
+  if (leg) parts.push(`leg=${encodeURIComponent(leg)}`);
+  if (page) parts.push(`page=${encodeURIComponent(page)}`);
+  if (limit) parts.push(`limit=${encodeURIComponent(limit)}`);
+  const qs = parts.length > 0 ? `?${parts.join('&')}` : '';
+  return defaultApi.get(`/active-purchasers/${buyerId}${qs}`, opts);
+};
+
+const getActiveBuilders = (buyerId, { monthKey, leg, page = 1, limit = 5000 } = {}, opts) => {
+  const parts = [];
+  if (monthKey) parts.push(`monthKey=${encodeURIComponent(monthKey)}`);
+  if (leg) parts.push(`leg=${encodeURIComponent(leg)}`);
+  if (page) parts.push(`page=${encodeURIComponent(page)}`);
+  if (limit) parts.push(`limit=${encodeURIComponent(limit)}`);
+  const qs = parts.length > 0 ? `?${parts.join('&')}` : '';
+  return defaultApi.get(`/active-builders/${buyerId}${qs}`, opts);
+};
+
 const getNewJoinings = (buyerId, { months = 3, monthKey, limit } = {}, opts) => {
   const parts = [];
   if (months !== undefined) parts.push(`months=${months}`);
@@ -139,6 +184,8 @@ export {
   syncLifelines,
   logoutLifelines,
   getLifelinesOverview,
+  getActivePurchasers,
+  getActiveBuilders,
   getNewJoinings,
   getTreeChildren,
   getMemberFullProfile,

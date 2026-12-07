@@ -23,10 +23,11 @@ const {
 
 const ACTIVE_ID_KEY = 'rcm_active_buyer_id';
 const COLORS = { green: '#16A34A', red: '#DC2626', slate: '#94A3B8', amber: '#F59E0B', mu: '#64748B' };
-const MIN_LOADER_MS = 700;
+const MIN_LOADER_MS = 450;
 const PULL_TRIGGER = 64;
-const REFRESH_COOLDOWN_MS = 1500;
-const OVERVIEW_CACHE_TTL_MS = 15000;
+const REFRESH_COOLDOWN_MS = 2000;
+const OVERVIEW_CACHE_TTL_MS = 30000;
+const SYNC_COMPLETE_COOLDOWN_MS = 5000;
 
 const EMPTY_PURCHASERS_PAYLOAD = {
   rootLegs: [],
@@ -129,15 +130,15 @@ async function fetchOverviewForMonth(buyerId, monthKey, isPastMonth, { forceRefr
   if (!isPastMonth && typeof getLifelinesOverview === 'function') {
     return getLifelinesOverview(buyerId, { forceRefresh });
   }
-  return fetchLifelinesJson(`/lifelines/overview/${encodeURIComponent(buyerId)}?monthKey=${encodeURIComponent(monthKey)}`);
+  return fetchLifelinesJson(`/lifelines/overview/${encodeURIComponent(buyerId)}?monthKey=${encodeURIComponent(toCleanMonthKey(monthKey))}`);
 }
 
 async function fetchActivePurchasersForMonth(buyerId, monthKey, { forceRefresh = false } = {}) {
   if (typeof getActivePurchasers === 'function') {
-    return getActivePurchasers(buyerId, { monthKey }, { forceRefresh });
+    return getActivePurchasers(buyerId, { monthKey, limit: 2000 }, { forceRefresh });
   }
   return fetchLifelinesJson(
-    `/lifelines/active-purchasers/${encodeURIComponent(buyerId)}?monthKey=${encodeURIComponent(monthKey)}`
+    `/lifelines/active-purchasers/${encodeURIComponent(buyerId)}?monthKey=${encodeURIComponent(toCleanMonthKey(monthKey))}&limit=2000`
   );
 }
 
@@ -146,10 +147,19 @@ async function fetchMemberProfileForMonth(rootId, memberId, monthKey, isPastMont
     return getMemberFullProfile(rootId, memberId);
   }
   return fetchLifelinesJson(
-    `/lifelines/member/${encodeURIComponent(memberId)}?rootBuyerId=${encodeURIComponent(rootId)}&monthKey=${encodeURIComponent(monthKey)}`
+    `/lifelines/member/${encodeURIComponent(memberId)}?rootBuyerId=${encodeURIComponent(rootId)}&monthKey=${encodeURIComponent(toCleanMonthKey(monthKey))}`
   );
 }
 
+const toCleanMonthKey = (v) => {
+  if (!v) return '';
+  if (typeof v === 'object') {
+    const raw = v.key || v.monthKey || v.month_key || v.value || '';
+    return typeof raw === 'object' ? '' : String(raw).trim();
+  }
+  const s = String(v).trim();
+  return s === '[object Object]' ? '' : s;
+};
 const getInitials = (v) => {
   const t = String(v || '').trim();
   if (!t) return 'TD';
@@ -193,9 +203,6 @@ const getActiveSocket = () => {
   return socketService?.getSocket?.() || socketService?.socket || null;
 };
 
-// ---------------------------------------------------------------------------
-// Shared Components
-// ---------------------------------------------------------------------------
 const Avatar = memo(function Avatar({ name, id, photoUrl, color, size = 56, fontSize = 16 }) {
   const [failed, setFailed] = useState(false);
   useEffect(() => setFailed(false), [photoUrl]);
@@ -252,7 +259,7 @@ const LOADER_STEPS = [
 function LiveLoader({ full = false, note }) {
   const [i, setI] = useState(0);
   useEffect(() => {
-    const t = setInterval(() => setI((x) => Math.min(x + 1, LOADER_STEPS.length - 1)), 600);
+    const t = setInterval(() => setI((x) => Math.min(x + 1, LOADER_STEPS.length - 1)), 500);
     return () => clearInterval(t);
   }, []);
   return (
@@ -307,7 +314,7 @@ function SyncPill({ buyerId, onComplete }) {
         hideTimer = setTimeout(() => setT(null), 2500);
         return;
       }
-      if (!flushTimer) flushTimer = setTimeout(() => { flushTimer = null; setT(latest); }, 500);
+      if (!flushTimer) flushTimer = setTimeout(() => { flushTimer = null; setT(latest); }, 800);
     };
     socket.on('LIFELINES_SYNC_PROGRESS', handle);
     return () => {
@@ -370,9 +377,6 @@ function SetupPendingModal({ info, onClose }) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Connect screen
-// ---------------------------------------------------------------------------
 function ConnectScreen({ canClose, onClose, loginId, setLoginId, password, setPassword, formError, isConnecting, onConnect, subtitle }) {
   const [showPass, setShowPass] = useState(false);
   return (
@@ -421,9 +425,6 @@ function ConnectScreen({ canClose, onClose, loginId, setLoginId, password, setPa
   );
 }
 
-// ---------------------------------------------------------------------------
-// Main page
-// ---------------------------------------------------------------------------
 export default function LifelinesPage() {
   const [initialId] = useState(() => store.get(ACTIVE_ID_KEY) || store.get('rcm_buyer_id') || '');
   const nowD = new Date();
@@ -476,11 +477,13 @@ export default function LifelinesPage() {
   const purchasersOpenRef = useRef(purchasersOpen);
   const purchasersPayloadRef = useRef(purchasersPayload);
   const refreshingRef = useRef(refreshing);
+  const loadAllInflightRef = useRef(null);
   const purchasersReqRef = useRef(0);
   const purchasersInflightRef = useRef(new Map());
   const overviewInflightRef = useRef(new Map());
   const overviewCacheRef = useRef(new Map());
   const loadedPurchasersKeyRef = useRef('');
+  const lastPurchasersForceAtRef = useRef({ key: '', at: 0 });
   const lastCompleteRef = useRef(0);
   const lastRefreshAtRef = useRef(0);
   const profileInflightRef = useRef(new Set());
@@ -504,6 +507,7 @@ export default function LifelinesPage() {
 
   const resetSessionState = useCallback(() => {
     sessionRef.current += 1;
+    loadAllInflightRef.current = null;
     profileInflightRef.current.clear();
     overviewInflightRef.current.clear();
     overviewCacheRef.current.clear();
@@ -572,12 +576,24 @@ export default function LifelinesPage() {
 
   const loadPurchasers = useCallback(async (id, mKey, sid, { force = false, silent = false } = {}) => {
     if (!id || !mKey) return null;
-    const cacheKey = `${id}:${mKey}:${sid}`;
-    if (!force && loadedPurchasersKeyRef.current === `${id}:${mKey}`) {
+    const stateKey = `${id}:${mKey}`;
+    const inflightKey = `${id}:${mKey}:${sid}`;
+    if (!force && loadedPurchasersKeyRef.current === stateKey) {
       return purchasersPayloadRef.current;
     }
-    if (!force && purchasersInflightRef.current.has(cacheKey)) {
-      return purchasersInflightRef.current.get(cacheKey);
+    if (
+      force &&
+      lastPurchasersForceAtRef.current.key === stateKey &&
+      Date.now() - lastPurchasersForceAtRef.current.at < 1200 &&
+      purchasersInflightRef.current.has(inflightKey)
+    ) {
+      return purchasersInflightRef.current.get(inflightKey);
+    }
+    if (force) {
+      lastPurchasersForceAtRef.current = { key: stateKey, at: Date.now() };
+    }
+    if (!force && purchasersInflightRef.current.has(inflightKey)) {
+      return purchasersInflightRef.current.get(inflightKey);
     }
 
     const rid = ++purchasersReqRef.current;
@@ -595,7 +611,10 @@ export default function LifelinesPage() {
               cleanByLeg[k] = (Array.isArray(json.byLeg[k]) ? json.byLeg[k] : []).filter((p) => !isTerminatedItem(p));
             });
           }
-          const serverTotal = Number(json.totalActivePurchasers ?? cleanData.length);
+          const serverTotal = Math.max(
+            Number(json.totalActivePurchasers ?? 0),
+            cleanData.length
+          );
           const nextPayload = {
             rootLegs: Array.isArray(json.rootLegs) ? json.rootLegs : [],
             byLeg: cleanByLeg,
@@ -605,19 +624,11 @@ export default function LifelinesPage() {
             selfPurchaser: json.selfPurchaser && !isTerminatedItem(json.selfPurchaser) ? json.selfPurchaser : null,
             hasSnapshotData: json.hasSnapshotData !== false
           };
-          loadedPurchasersKeyRef.current = `${id}:${mKey}`;
+          loadedPurchasersKeyRef.current = stateKey;
           setPurchasersPayload(nextPayload);
-          setOverview((prev) => {
-            if (!prev || String(prev.buyer_id || id) !== String(id)) return prev;
-            return {
-              ...prev,
-              active_purchasers: serverTotal,
-              totals: prev.totals ? { ...prev.totals, activePurchasers: serverTotal, active: serverTotal } : prev.totals
-            };
-          });
           return nextPayload;
         }
-        loadedPurchasersKeyRef.current = `${id}:${mKey}`;
+        loadedPurchasersKeyRef.current = stateKey;
         setPurchasersPayload({
           ...EMPTY_PURCHASERS_PAYLOAD,
           hasSnapshotData: json?.hasSnapshotData !== false
@@ -633,8 +644,8 @@ export default function LifelinesPage() {
         }
         return null;
       } finally {
-        if (purchasersInflightRef.current.get(cacheKey) === reqPromise) {
-          purchasersInflightRef.current.delete(cacheKey);
+        if (purchasersInflightRef.current.get(inflightKey) === reqPromise) {
+          purchasersInflightRef.current.delete(inflightKey);
         }
         if (!silent && sid === sessionRef.current && rid === purchasersReqRef.current) {
           setPurchasersLoading(false);
@@ -642,9 +653,16 @@ export default function LifelinesPage() {
       }
     })();
 
-    purchasersInflightRef.current.set(cacheKey, reqPromise);
+    purchasersInflightRef.current.set(inflightKey, reqPromise);
     return reqPromise;
   }, [handleSessionExpired]);
+
+  const handleRefreshPurchasers = useCallback(() => {
+    const id = activeIdRef.current;
+    const mKey = monthKeyRef.current;
+    if (!id) return;
+    loadPurchasers(id, mKey, sessionRef.current, { force: true, silent: false });
+  }, [loadPurchasers]);
 
   const openPurchasersModal = useCallback((initialLeg = 'all') => {
     setPurchasersLeg(initialLeg);
@@ -680,34 +698,46 @@ export default function LifelinesPage() {
 
   const loadAll = useCallback(async (id, { skipLiveCheck = false } = {}) => {
     if (!id) return;
+    if (loadAllInflightRef.current) {
+      return loadAllInflightRef.current;
+    }
+
     const sid = sessionRef.current;
     const mKey = monthKeyRef.current;
     const isPast = isPastMonthRef.current;
-    setLoadError('');
-    setBooting(true);
-    loadedPurchasersKeyRef.current = '';
-    overviewCacheRef.current.clear();
 
-    try {
-      if (!skipLiveCheck && !isPast) {
-        const liveRes = await verifyLiveOnVisit(id, sid);
-        if (sid !== sessionRef.current) return;
-        if (liveRes?.sessionExpired) {
-          setBooting(false);
-          return;
+    const runPromise = (async () => {
+      setLoadError('');
+      setBooting(true);
+      loadedPurchasersKeyRef.current = '';
+      overviewCacheRef.current.clear();
+
+      try {
+        if (!skipLiveCheck && !isPast) {
+          const liveRes = await verifyLiveOnVisit(id, sid);
+          if (sid !== sessionRef.current) return;
+          if (liveRes?.sessionExpired) {
+            setBooting(false);
+            return;
+          }
         }
-      }
-      await loadOverview(id, mKey, isPast, sid, { force: true });
-      if (sid !== sessionRef.current) return;
+        await loadOverview(id, mKey, isPast, sid, { force: true });
+        if (sid !== sessionRef.current) return;
 
-      // Zero-wait background pre-fetch for Active Purchasers drawer
-      loadPurchasers(id, mKey, sid, {
-        force: true,
-        silent: !purchasersOpenRef.current
-      });
-    } finally {
-      if (sid === sessionRef.current) setBooting(false);
-    }
+        await loadPurchasers(id, mKey, sid, {
+          force: true,
+          silent: !purchasersOpenRef.current
+        });
+      } finally {
+        if (loadAllInflightRef.current === runPromise) {
+          loadAllInflightRef.current = null;
+        }
+        if (sid === sessionRef.current) setBooting(false);
+      }
+    })();
+
+    loadAllInflightRef.current = runPromise;
+    return runPromise;
   }, [loadOverview, loadPurchasers, verifyLiveOnVisit]);
 
   useEffect(() => {
@@ -720,17 +750,16 @@ export default function LifelinesPage() {
     const id = activeIdRef.current;
     if (!id) return;
     const sid = sessionRef.current;
-    loadedPurchasersKeyRef.current = '';
     loadOverview(id, monthKey, isViewingPastMonth, sid);
     loadPurchasers(id, monthKey, sid, {
-      force: true,
+      force: false,
       silent: !purchasersOpenRef.current
     });
   }, [monthKey, isViewingPastMonth, loadOverview, loadPurchasers]);
 
   const handleSyncComplete = useCallback(() => {
     const now = Date.now();
-    if (now - lastCompleteRef.current < 3000) return;
+    if (now - lastCompleteRef.current < SYNC_COMPLETE_COOLDOWN_MS) return;
     lastCompleteRef.current = now;
     setSyncing(false);
     setTreeRefreshToken((t) => t + 1);
@@ -963,11 +992,9 @@ export default function LifelinesPage() {
   const selfPurchasePv = ovData.self_pv ?? ovData.totals?.selfPv ?? 0;
   const totalTeamRepurchaseAmt = ovData.total_repurchase_amt ?? ovData.totals?.totalRepurchaseAmt ?? 0;
   const selfRepurchaseAmt = ovData.self_repurchase_amt ?? ovData.repurchase_amt ?? 0;
-  const activeCount = Number(
-    purchasersPayload.totalActivePurchasers > 0 && loadedPurchasersKeyRef.current === `${activeBuyerId}:${monthKey}`
-      ? purchasersPayload.totalActivePurchasers
-      : (ovData.active_purchasers ?? ovData.totals?.activePurchasers ?? ovData.totals?.active ?? 0)
-  );
+  const overviewActiveCount = Number(ovData.active_purchasers ?? ovData.totals?.activePurchasers ?? ovData.totals?.active ?? 0);
+  const payloadActiveCount = Number(purchasersPayload.totalActivePurchasers ?? 0);
+  const activeCount = overviewActiveCount > 0 ? overviewActiveCount : payloadActiveCount;
   const inactiveCount = Number(ovData.inactive_members ?? ovData.totals?.inactive ?? ovData.totals?.zeroPv ?? 0);
   const terminatedCount = Number(ovData.terminated_members ?? ovData.totals?.terminated ?? 0);
   const totalTeamCount = ovData.total_team ?? ovData.totals?.totalMembers ?? 0;
@@ -1407,11 +1434,10 @@ export default function LifelinesPage() {
         )}
       </div>
 
-      {/* ACTIVE PURCHASERS DRAWER */}
       <ActivePurchasersDrawer
         open={purchasersOpen}
         onClose={() => setPurchasersOpen(false)}
-        onRefresh={() => loadPurchasers(activeIdRef.current, monthKeyRef.current, sessionRef.current, { force: true, silent: false })}
+        onRefresh={handleRefreshPurchasers}
         leg={purchasersLeg}
         onLegChange={setPurchasersLeg}
         loading={purchasersLoading}
@@ -1431,7 +1457,6 @@ export default function LifelinesPage() {
         MonthYearPicker={MonthYearPicker}
       />
 
-      {/* MEMBER DRAWER */}
       {drawerOpen && selectedMember && (
         <div className="ll-ov" onClick={() => setDrawerOpen(false)}>
           <div className="ll-dr" onClick={(e) => e.stopPropagation()}>
