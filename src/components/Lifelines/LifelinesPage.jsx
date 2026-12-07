@@ -1,8 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react';
 import {
-  ShieldCheck, Activity, TreePine, Sparkles, RefreshCw, LogOut, Phone,
-  MessageCircle, X, ArrowUpRight, Info,
-  Users, TrendingUp, UserCheck, Wallet, Lock, Eye, EyeOff, Crown, Award, Clock,
+  ShieldCheck, Activity, TreePine, Sparkles, RefreshCw, Phone,
+  MessageCircle, X, Users, Lock, Eye, EyeOff, Crown, Award, Clock,
   MailCheck, Calendar
 } from 'lucide-react';
 import socketService from '../../services/socketService';
@@ -11,6 +10,7 @@ import ActiveBuildersTab from './ActiveBuildersTab';
 import ReportsTab from './ReportsTab';
 import TeamTree from '../Lifelines/TeamTree';
 import ActivePurchasersDrawer from './ActivePurchasersDrawer';
+import { BrandBar, OverviewHero, OverviewBody } from './OverviewHero';
 import './LifelinesPage.css';
 
 const {
@@ -34,6 +34,9 @@ const EMPTY_PURCHASERS_PAYLOAD = {
   byLeg: {},
   data: [],
   totalActivePurchasers: 0,
+  newPurchasersCount: 0,
+  repeatPurchasersCount: 0,
+  availableMonthKeys: [],
   selfPurchased: false,
   selfPurchaser: null,
   hasSnapshotData: true
@@ -625,6 +628,9 @@ export default function LifelinesPage() {
             byLeg: cleanByLeg,
             data: cleanData,
             totalActivePurchasers: serverTotal,
+            newPurchasersCount: Number(json.newPurchasersCount ?? 0),
+            repeatPurchasersCount: Number(json.repeatPurchasersCount ?? 0),
+            availableMonthKeys: Array.isArray(json.availableMonthKeys) ? json.availableMonthKeys : [],
             selfPurchased: Boolean(json.selfPurchased),
             selfPurchaser: json.selfPurchaser && !isTerminatedItem(json.selfPurchaser) ? json.selfPurchaser : null,
             hasSnapshotData: json.hasSnapshotData !== false
@@ -956,6 +962,13 @@ export default function LifelinesPage() {
     setShowSyncModal(true);
   };
 
+  const openUpdateLiveData = useCallback(() => {
+    setLoginId(activeIdRef.current);
+    setFormError('');
+    setModalSubtitle('');
+    setShowSyncModal(true);
+  }, []);
+
   const openMemberDetails = useCallback(async (node) => {
     const memberId = nid(node);
     if (!memberId || !activeIdRef.current) return;
@@ -999,7 +1012,7 @@ export default function LifelinesPage() {
   const selfRepurchaseAmt = ovData.self_repurchase_amt ?? ovData.repurchase_amt ?? 0;
   const overviewActiveCount = Number(ovData.active_purchasers ?? ovData.totals?.activePurchasers ?? ovData.totals?.active ?? 0);
   const payloadActiveCount = Number(purchasersPayload.totalActivePurchasers ?? 0);
-  const activeCount = overviewActiveCount > 0 ? overviewActiveCount : payloadActiveCount;
+  const activeCount = payloadActiveCount > 0 ? payloadActiveCount : overviewActiveCount;
   const inactiveCount = Number(ovData.inactive_members ?? ovData.totals?.inactive ?? ovData.totals?.zeroPv ?? 0);
   const terminatedCount = Number(ovData.terminated_members ?? ovData.totals?.terminated ?? 0);
   const totalTeamCount = ovData.total_team ?? ovData.totals?.totalMembers ?? 0;
@@ -1159,38 +1172,38 @@ export default function LifelinesPage() {
           </div>
         )}
 
+        {activeTab !== 'tree' && <BrandBar live={crawlRunning} />}
+
         {activeTab === 'overview' && (
-          <header className="ll-card ll-head">
-            <div className="ll-who">
-              <Avatar name={rootIdentity.name} id={activeBuyerId} photoUrl={photoUrl} color="#D9B45A" size={54} fontSize={17} />
-              <div style={{ minWidth: 0 }}>
-                <div className="ll-eyebrow">
-                  {crawlRunning ? (<><span className="ll-live" />Updating live</>) : (<><Crown size={13} />Your Group</>)}
-                </div>
-                <h1 className="ll-h1">{booting ? 'Loading...' : rootIdentity.name || (activeBuyerId ? `Leader #${activeBuyerId}` : 'Not connected')}</h1>
-                {activeBuyerId && (
-                  <div className="ll-sub">
-                    <span className="ll-chip">ID {activeBuyerId}</span>
-                    {rootIdentity.max_pin && <span className="ll-chip pin">Highest Pin: {rootIdentity.max_pin}</span>}
-                    {rootIdentity.curr_pin && <span className="ll-chip">Current Pin: {rootIdentity.curr_pin}</span>}
-                    {rootIdentity.kyc_status !== undefined && rootIdentity.kyc_status !== null && rootIdentity.kyc_status !== '' && (
-                      <span className="ll-chip ok">KYC {formatKyc(rootIdentity.kyc_status)}</span>
-                    )}
-                    {rootIdentity.join_date && <span className="ll-chip">Joined {formatJoinDate(rootIdentity.join_date)}</span>}
-                  </div>
-                )}
-              </div>
-            </div>
-            <div className="ll-acts">
-              <button type="button" className="ll-btn gold" disabled={!activeBuyerId || isConnecting} title="Sign in again to fetch your latest live data"
-                onClick={() => { setLoginId(activeBuyerId); setFormError(''); setModalSubtitle(''); setShowSyncModal(true); }}>
-                <RefreshCw size={16} /><span>Update Live Data</span>
-              </button>
-              <button type="button" className="ll-btn d" onClick={handleDisconnect}>
-                <LogOut size={16} /><span>Log out</span>
-              </button>
-            </div>
-          </header>
+          <OverviewHero
+            Avatar={Avatar}
+            booting={booting}
+            buyerId={activeBuyerId}
+            identity={rootIdentity}
+            photoUrl={photoUrl}
+            crawlRunning={crawlRunning}
+            pv={Number(totalNetworkPv) || 0}
+            amt={Number(totalTeamRepurchaseAmt) || 0}
+            monthLabel={formatMonthKeyLabel(monthKey)}
+            isPastMonth={isViewingPastMonth}
+            monthPicker={
+              <MonthYearPicker
+                selectedYear={selectedYear}
+                setSelectedYear={setSelectedYear}
+                selectedMonth={selectedMonth}
+                setSelectedMonth={setSelectedMonth}
+                years={years}
+                compact
+              />
+            }
+            updateDisabled={!activeBuyerId || isConnecting}
+            onUpdate={openUpdateLiveData}
+            onLogout={handleDisconnect}
+            formatNumber={formatNumber}
+            formatCompactIndian={formatCompactIndian}
+            formatKyc={formatKyc}
+            formatJoinDate={formatJoinDate}
+          />
         )}
 
         <nav className="ll-card ll-tabs" role="tablist">
@@ -1228,149 +1241,31 @@ export default function LifelinesPage() {
         )}
 
         {activeTab === 'overview' && !showLoader && (
-          <div>
-            {(!overview || overview.synced === false) && (
-              <div className="ll-card ll-empty" style={{ marginBottom: 14 }}>
-                {activeBuyerId ? 'No data yet for this month. Tap "Update Live Data" or pick another month.' : 'Connect your account to see live metrics.'}
-              </div>
-            )}
-
-            <div className="ll-note2">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '1 1 260px' }}>
-                <Info size={16} style={{ flex: 'none' }} />
-                <span>{isViewingPastMonth ? `Locked snapshot summary for ${formatMonthKeyLabel(monthKey)}.` : 'Live current-month PV and purchase metrics.'}</span>
-              </div>
-              <MonthYearPicker
-                selectedYear={selectedYear}
-                setSelectedYear={setSelectedYear}
-                selectedMonth={selectedMonth}
-                setSelectedMonth={setSelectedMonth}
-                years={years}
-                compact
-              />
-            </div>
-
-            <div className="ll-stats">
-              <div className="ll-card ll-stat dk" title={`${formatNumber(totalNetworkPv)} PV • ₹ ${formatNumber(totalTeamRepurchaseAmt)}`}>
-                <div className="ico"><TrendingUp size={19} /></div>
-                <div className="l">Total Group PV</div>
-                <div className="v">{formatCompactIndian(totalNetworkPv, { compactFrom: 1e7 })}<small>PV</small></div>
-                <div className="n">Combined PV of your entire group for {formatMonthKeyLabel(monthKey)}.</div>
-                <div className="rs">≈ ₹ {formatCompactIndian(totalTeamRepurchaseAmt, { compactFrom: 1e7 })} total team purchase</div>
-              </div>
-
-              <div className="ll-card ll-stat">
-                <div className="ico"><Wallet size={19} /></div>
-                <div className="l">Your Self PV</div>
-                <div className="v">{formatNumber(selfPurchasePv)}<small>PV</small></div>
-                <div className="n">PV from your own personal purchases in {formatMonthKeyLabel(monthKey)}.</div>
-                <div className="rs">₹ {formatNumber(selfRepurchaseAmt)} spent by you</div>
-              </div>
-
-              <div className="ll-card ll-stat">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
-                  <div className="ico"><UserCheck size={19} /></div>
-                  <button
-                    type="button"
-                    className="ll-btn"
-                    style={{ height: 30, padding: '0 10px', fontSize: 11.5 }}
-                    onClick={() => openPurchasersModal('all')}
-                  >
-                    <span>View List</span><ArrowUpRight size={13} />
-                  </button>
-                </div>
-                <div className="l">Active Purchasers</div>
-                <div className="v" style={{ color: COLORS.green }}>{formatNumber(activeCount)}</div>
-                <div className="n">Tap any leg below to see buyers in {formatMonthKeyLabel(monthKey)}.</div>
-
-                <div className="ll-ap-pills">
-                  {activePurchasersByLeg.map((lg) => (
-                    <button
-                      key={lg.leg}
-                      type="button"
-                      className="ll-ap-pill"
-                      onClick={() => openPurchasersModal(lg.leg)}
-                    >
-                      Leg {lg.leg}: {formatNumber(lg.active_purchasers)}
-                    </button>
-                  ))}
-                  {ovData.self_purchased && (
-                    <button
-                      type="button"
-                      className="ll-ap-pill self"
-                      onClick={() => openPurchasersModal('SELF')}
-                    >
-                      Self: 1
-                    </button>
-                  )}
-                </div>
-
-                <div className="split-row">
-                  <span style={{ color: '#D97706' }}>Inactive {formatNumber(inactiveCount)}</span>
-                  <span style={{ color: COLORS.red }}>Terminated {formatNumber(terminatedCount)}</span>
-                </div>
-              </div>
-
-              <div className="ll-card ll-stat">
-                <div className="ico"><Users size={19} /></div>
-                <div className="l">Total Members</div>
-                <div className="v">{formatNumber(totalTeamCount)}</div>
-                <div className="n">{crawlRunning ? 'Your group is still updating live...' : 'Everyone across all your legs.'}</div>
-              </div>
-            </div>
-
-            <div className="ll-card ll-sec">
-              <div className="ll-sechd">
-                <div>
-                  <h3>Group health</h3>
-                  <p>How your members are split between buying, idle and terminated.</p>
-                </div>
-                <span className="ll-chip g">{activePct}% active</span>
-              </div>
-              <HealthBar active={activeCount} inactive={inactiveCount} terminated={terminatedCount} />
-            </div>
-
-            <div className="ll-card ll-sec">
-              <div className="ll-sechd">
-                <div>
-                  <h3>Your direct legs</h3>
-                  <p>Total PV of each leg. Tap a leg to open it in Your Group.</p>
-                </div>
-                <button type="button" className="ll-btn" onClick={() => setActiveTab('tree')}>
-                  <span>Open Your Group</span><ArrowUpRight size={15} />
-                </button>
-              </div>
-              <div className="ll-legs">
-                {directLegs.length > 0 ? directLegs.map((leg, i) => {
-                  const letter = leg.leg || String.fromCharCode(65 + i);
-                  const headId = leg.head_id || leg.buyer_id;
-                  const legPv = leg.total_leg_subtree_pv ?? leg.pv ?? 0;
-                  const legAmt = leg.total_leg_repurchase_amt ?? leg.repurchase_amt ?? 0;
-                  return (
-                    <button type="button" key={headId || i} className="ll-leg" onClick={() => setActiveTab('tree')}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: '1 1 170px' }}>
-                        <Avatar name={leg.head_name || leg.name} id={headId} photoUrl={leg.photo_url} color={COLORS.green} size={42} fontSize={14} />
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
-                            <span className="ll-chip t">Leg {letter}</span>
-                            {leg.highest_pin && <span className="ll-chip g">{leg.highest_pin}</span>}
-                          </div>
-                          <div style={{ fontSize: 14.5, fontWeight: 800, marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{leg.head_name || leg.name}</div>
-                          <div style={{ fontSize: 11, color: COLORS.mu, marginTop: 1 }}>
-                            ID {headId} • {formatNumber(leg.active_purchasers ?? leg.active_members ?? 0)} buyers
-                          </div>
-                        </div>
-                      </div>
-                      <div style={{ textAlign: 'right', flexShrink: 0 }} title={`${formatNumber(legPv)} PV • ₹ ${formatNumber(legAmt)}`}>
-                        <div className="ll-pv">{formatCompactIndian(legPv, { compactFrom: 1e7 })}<small>PV</small></div>
-                        <div className="ll-rs">₹ {formatCompactIndian(legAmt, { compactFrom: 1e7 })}</div>
-                      </div>
-                    </button>
-                  );
-                }) : <div className="ll-empty" style={{ gridColumn: '1 / -1' }}>No direct leg volume yet.</div>}
-              </div>
-            </div>
-          </div>
+          <OverviewBody
+            hasData={Boolean(overview) && overview.synced !== false}
+            activeBuyerId={activeBuyerId}
+            monthKey={monthKey}
+            isPastMonth={isViewingPastMonth}
+            crawlRunning={crawlRunning}
+            directLegs={directLegs}
+            activePurchasersByLeg={activePurchasersByLeg}
+            selfPurchasePv={selfPurchasePv}
+            selfRepurchaseAmt={selfRepurchaseAmt}
+            selfPurchased={Boolean(ovData.self_purchased)}
+            activeCount={activeCount}
+            inactiveCount={inactiveCount}
+            terminatedCount={terminatedCount}
+            totalTeamCount={totalTeamCount}
+            activePct={activePct}
+            onOpenPurchasers={openPurchasersModal}
+            onOpenTree={() => setActiveTab('tree')}
+            Avatar={Avatar}
+            HealthBar={HealthBar}
+            colors={COLORS}
+            formatNumber={formatNumber}
+            formatCompactIndian={formatCompactIndian}
+            formatMonthKeyLabel={formatMonthKeyLabel}
+          />
         )}
 
         {activeTab === 'builders' && !showLoader && (
@@ -1408,6 +1303,11 @@ export default function LifelinesPage() {
             totalNetworkPv={totalNetworkPv}
             totalTeamRepurchaseAmt={totalTeamRepurchaseAmt}
             activeCount={activeCount}
+            inactiveCount={inactiveCount}
+            terminatedCount={terminatedCount}
+            availableMonthKeys={purchasersPayload.availableMonthKeys || ovData.availableMonthKeys || []}
+            newPurchasersCount={purchasersPayload.newPurchasersCount || 0}
+            repeatPurchasersCount={purchasersPayload.repeatPurchasersCount || 0}
             crawlRunning={crawlRunning}
             apiRoot={apiRoot}
             getToken={getLifelinesToken}
