@@ -5,6 +5,19 @@ const INITIAL_RENDER_CHUNK = 100;
 const RENDER_STEP = 100;
 const REFRESH_GUARD_MS = 800;
 
+const toNum = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+};
+
+const getPurchaserPv = (p) =>
+  toNum(p?.self_pv ?? p?.current_month_pv ?? p?.pv ?? p?.month_pv ?? 0);
+
+const getPurchaserAmt = (p) =>
+  toNum(p?.repurchase_amt ?? p?.purchase_amt ?? p?.amt ?? 0);
+
+const hasPurchase = (p) => getPurchaserPv(p) > 0 || getPurchaserAmt(p) > 0;
+
 const toWhatsappNumber = (m) => {
   const d = String(m || '').replace(/\D/g, '');
   if (d.length === 10) return `91${d}`;
@@ -17,10 +30,27 @@ const normalizeLegCode = (val) =>
     .replace(/^LEG\s*/i, '')
     .trim();
 
+const getLegPurchasers = (payload, allPurchasers, rawLeg) => {
+  const targetCode = normalizeLegCode(rawLeg);
+  if (!targetCode) return [];
+  const byLeg = payload?.byLeg && typeof payload.byLeg === 'object' ? payload.byLeg : null;
+  if (byLeg) {
+    const matchedKey = Object.keys(byLeg).find((k) => normalizeLegCode(k) === targetCode);
+    if (matchedKey && Array.isArray(byLeg[matchedKey])) {
+      return byLeg[matchedKey].filter(hasPurchase);
+    }
+  }
+  return allPurchasers.filter(
+    (p) => normalizeLegCode(p.root_leg || p.leg_type) === targetCode
+  );
+};
+
 const PurchaserRow = memo(function PurchaserRow({ p, Avatar, colors, formatNumber }) {
   const wa = toWhatsappNumber(p.mobile_no);
   const dial = String(p.mobile_no || '').replace(/\D/g, '');
   const legLabel = p.leg_type || p.root_leg || '—';
+  const pvVal = getPurchaserPv(p);
+  const amtVal = getPurchaserAmt(p);
 
   return (
     <div className="ll-pitem">
@@ -37,6 +67,7 @@ const PurchaserRow = memo(function PurchaserRow({ p, Avatar, colors, formatNumbe
                 whiteSpace: 'nowrap',
                 maxWidth: 180
               }}
+              title={p.name || `ID ${p.buyer_id}`}
             >
               {p.name || `ID ${p.buyer_id}`}
             </span>
@@ -48,9 +79,9 @@ const PurchaserRow = memo(function PurchaserRow({ p, Avatar, colors, formatNumbe
             ID {p.buyer_id}{p.district ? ` • ${p.district}` : ''}
           </div>
           <div style={{ fontSize: 12, fontWeight: 800, color: colors.green, marginTop: 2 }}>
-            Self {formatNumber(p.self_pv)} PV
+            Self {formatNumber(pvVal)} PV
             <span style={{ color: colors.mu, fontWeight: 600, marginLeft: 6 }}>
-              • ₹ {formatNumber(p.repurchase_amt)}
+              • ₹ {formatNumber(amtVal)}
             </span>
           </div>
         </div>
@@ -105,8 +136,15 @@ export default function ActivePurchasersDrawer({
   const lastRefreshClickRef = useRef(0);
 
   useEffect(() => {
+    if (!open) {
+      setSearchQuery('');
+    }
     setVisibleLimit(INITIAL_RENDER_CHUNK);
-  }, [open, leg, monthKey, searchQuery, payload]);
+  }, [open, leg, monthKey, payload]);
+
+  useEffect(() => {
+    setVisibleLimit(INITIAL_RENDER_CHUNK);
+  }, [searchQuery]);
 
   const handleManualRefresh = useCallback(() => {
     if (loading || typeof onRefresh !== 'function') return;
@@ -117,40 +155,41 @@ export default function ActivePurchasersDrawer({
   }, [loading, onRefresh]);
 
   const allPurchasers = useMemo(
-    () => (Array.isArray(payload?.data) ? payload.data : []),
+    () => (Array.isArray(payload?.data) ? payload.data.filter(hasPurchase) : []),
     [payload]
   );
+
+  const activeLegCode = leg === 'all' ? 'all' : normalizeLegCode(leg);
 
   const filteredPurchasers = useMemo(() => {
     if (!open) return [];
     let base = [];
 
-    if (leg === 'all') {
+    if (activeLegCode === 'all') {
       base = allPurchasers;
-    } else if (leg === 'SELF') {
-      base = payload?.selfPurchaser
+    } else if (activeLegCode === 'SELF') {
+      base = payload?.selfPurchaser && hasPurchase(payload.selfPurchaser)
         ? [payload.selfPurchaser]
         : allPurchasers.filter((p) => normalizeLegCode(p.root_leg || p.leg_type) === 'SELF');
     } else {
-      const targetCode = normalizeLegCode(leg);
-      const fromMap = payload?.byLeg?.[leg] || payload?.byLeg?.[targetCode];
-      if (Array.isArray(fromMap) && fromMap.length > 0) {
-        base = fromMap;
-      } else {
-        base = allPurchasers.filter(
-          (p) => normalizeLegCode(p.root_leg || p.leg_type) === targetCode
-        );
-      }
+      base = getLegPurchasers(payload, allPurchasers, activeLegCode);
     }
 
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter((p) =>
-      `${p.buyer_id ?? ''} ${p.name || ''} ${p.district || ''} ${p.mobile_no || ''} ${p.leg_type || ''} ${p.root_leg || ''}`
-        .toLowerCase()
-        .includes(q)
-    );
-  }, [open, payload, allPurchasers, leg, searchQuery]);
+    const searched = !q
+      ? base
+      : base.filter((p) =>
+          `${p.buyer_id ?? ''} ${p.name || ''} ${p.district || ''} ${p.mobile_no || ''} ${p.leg_type || ''} ${p.root_leg || ''}`
+            .toLowerCase()
+            .includes(q)
+        );
+
+    return [...searched].sort((a, b) => {
+      const pvDiff = getPurchaserPv(b) - getPurchaserPv(a);
+      if (pvDiff !== 0) return pvDiff;
+      return getPurchaserAmt(b) - getPurchaserAmt(a);
+    });
+  }, [open, payload, allPurchasers, activeLegCode, searchQuery]);
 
   const visiblePurchasers = useMemo(
     () => filteredPurchasers.slice(0, visibleLimit),
@@ -210,7 +249,7 @@ export default function ActivePurchasersDrawer({
           <div className="ll-legpills" style={{ flex: '1 1 200px' }}>
             <button
               type="button"
-              className={`ll-legpill${leg === 'all' ? ' on' : ''}`}
+              className={`ll-legpill${activeLegCode === 'all' ? ' on' : ''}`}
               style={{ height: 34, padding: '0 12px', fontSize: 12.5 }}
               onClick={() => onLegChange('all')}
             >
@@ -219,19 +258,17 @@ export default function ActivePurchasersDrawer({
             </button>
             {(payload?.rootLegs || []).map((rl) => {
               const code = normalizeLegCode(rl.leg);
-              const legListCount = allPurchasers.filter(
-                (p) => normalizeLegCode(p.root_leg || p.leg_type) === code
-              ).length;
-              const pillCount = legListCount > 0 ? legListCount : Number(rl.active_purchasers || 0);
+              const legList = getLegPurchasers(payload, allPurchasers, code);
+              const pillCount = legList.length > 0 ? legList.length : Number(rl.active_purchasers || 0);
               return (
                 <button
                   key={rl.leg}
                   type="button"
-                  className={`ll-legpill${leg === rl.leg ? ' on' : ''}`}
+                  className={`ll-legpill${activeLegCode === code ? ' on' : ''}`}
                   style={{ height: 34, padding: '0 12px', fontSize: 12.5 }}
-                  onClick={() => onLegChange(rl.leg)}
+                  onClick={() => onLegChange(code)}
                 >
-                  <span>Leg {rl.leg}</span>
+                  <span>Leg {code}</span>
                   <span className="cnt">{formatNumber(pillCount)}</span>
                 </button>
               );
@@ -239,7 +276,7 @@ export default function ActivePurchasersDrawer({
             {payload?.selfPurchased && (
               <button
                 type="button"
-                className={`ll-legpill${leg === 'SELF' ? ' on' : ''}`}
+                className={`ll-legpill${activeLegCode === 'SELF' ? ' on' : ''}`}
                 style={{ height: 34, padding: '0 12px', fontSize: 12.5 }}
                 onClick={() => onLegChange('SELF')}
               >
@@ -311,7 +348,9 @@ export default function ActivePurchasersDrawer({
           </div>
         ) : (
           <div className="ll-empty">
-            No active purchasers found for this selection in {formatMonthKeyLabel(monthKey)}.
+            {isViewingPastMonth && payload?.hasSnapshotData === false
+              ? `No closed-month snapshot saved for ${formatMonthKeyLabel(monthKey)}.`
+              : `No active purchasers found for this selection in ${formatMonthKeyLabel(monthKey)}.`}
           </div>
         )}
       </div>

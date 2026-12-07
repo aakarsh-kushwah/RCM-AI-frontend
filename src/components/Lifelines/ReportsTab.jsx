@@ -10,33 +10,75 @@ const toNum = (v) => {
   return Number.isFinite(n) ? n : 0;
 };
 
+const getCurrentMonthKey = () => {
+  const now = new Date();
+  return `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
+};
+
 const pickMonthMapVal = (map, key) => {
   if (!map || typeof map !== 'object' || !key) return undefined;
-  if (map[key] !== undefined && map[key] !== null) return map[key];
-  const foundKey = Object.keys(map).find((k) => k.startsWith(String(key)));
+  const cleanKey = String(key).trim();
+  if (map[cleanKey] !== undefined && map[cleanKey] !== null) return map[cleanKey];
+  const foundKey = Object.keys(map).find((k) => k.startsWith(cleanKey));
   return foundKey !== undefined ? map[foundKey] : undefined;
 };
 
-const getRowSelectedPv = (row, preferredMonth, fallbackMonth) => {
+const getRowSelectedPv = (row, preferredMonth, fallbackMonth, currentMonthKey) => {
   if (!row) return 0;
   const map = row.monthly_pv && typeof row.monthly_pv === 'object' ? row.monthly_pv : null;
-  const pVal = pickMonthMapVal(map, preferredMonth);
-  if (pVal !== undefined && pVal !== null && toNum(pVal) > 0) return toNum(pVal);
-  const fVal = pickMonthMapVal(map, fallbackMonth);
-  if (fVal !== undefined && fVal !== null && toNum(fVal) > 0) return toNum(fVal);
-  return toNum(row.current_month_pv ?? row.pv ?? row.month_pv ?? 0);
+  const cleanPreferred = String(preferredMonth || '').trim();
+  const isLiveMonth = !cleanPreferred || cleanPreferred === currentMonthKey;
+
+  if (cleanPreferred && map) {
+    const pVal = pickMonthMapVal(map, cleanPreferred);
+    if (pVal !== undefined && pVal !== null) {
+      const numVal = toNum(pVal);
+      if (!isLiveMonth) return numVal;
+      const liveVal = toNum(row.current_month_pv ?? row.pv ?? row.self_pv ?? row.month_pv ?? 0);
+      return numVal > 0 ? numVal : liveVal;
+    }
+  }
+
+  if (isLiveMonth) {
+    return toNum(row.current_month_pv ?? row.pv ?? row.self_pv ?? row.month_pv ?? 0);
+  }
+
+  if (fallbackMonth && cleanPreferred === String(fallbackMonth).trim() && map) {
+    const fVal = pickMonthMapVal(map, fallbackMonth);
+    if (fVal !== undefined && fVal !== null) return toNum(fVal);
+  }
+
+  return toNum(row.month_pv ?? row.current_month_pv ?? row.pv ?? row.self_pv ?? 0);
 };
 
-const getRowSelectedAmt = (row, preferredMonth, fallbackMonth) => {
+const getRowSelectedAmt = (row, preferredMonth, fallbackMonth, currentMonthKey) => {
   if (!row) return 0;
   const map =
     row.monthly_purchase_amt && typeof row.monthly_purchase_amt === 'object'
       ? row.monthly_purchase_amt
       : null;
-  const pVal = pickMonthMapVal(map, preferredMonth);
-  if (pVal !== undefined && pVal !== null && toNum(pVal) > 0) return toNum(pVal);
-  const fVal = pickMonthMapVal(map, fallbackMonth);
-  if (fVal !== undefined && fVal !== null && toNum(fVal) > 0) return toNum(fVal);
+  const cleanPreferred = String(preferredMonth || '').trim();
+  const isLiveMonth = !cleanPreferred || cleanPreferred === currentMonthKey;
+
+  if (cleanPreferred && map) {
+    const pVal = pickMonthMapVal(map, cleanPreferred);
+    if (pVal !== undefined && pVal !== null) {
+      const numVal = toNum(pVal);
+      if (!isLiveMonth) return numVal;
+      const liveVal = toNum(row.repurchase_amt ?? row.purchase_amt ?? row.amt ?? 0);
+      return numVal > 0 ? numVal : liveVal;
+    }
+  }
+
+  if (isLiveMonth) {
+    return toNum(row.repurchase_amt ?? row.purchase_amt ?? row.amt ?? 0);
+  }
+
+  if (fallbackMonth && cleanPreferred === String(fallbackMonth).trim() && map) {
+    const fVal = pickMonthMapVal(map, fallbackMonth);
+    if (fVal !== undefined && fVal !== null) return toNum(fVal);
+  }
+
   return toNum(row.repurchase_amt ?? row.purchase_amt ?? row.amt ?? 0);
 };
 
@@ -112,12 +154,15 @@ export default function ReportsTab({
   const [rows, setRows] = useState([]);
   const [months, setMonths] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [fetchError, setFetchError] = useState('');
   const [legFilter, setLegFilter] = useState('all');
   const [searchInput, setSearchInput] = useState('');
   const [serverQuery, setServerQuery] = useState('');
   const [visibleCount, setVisibleCount] = useState(BATCH_SIZE);
 
+  const currentMonthKey = useMemo(() => getCurrentMonthKey(), []);
   const reqRef = useRef(0);
+  const abortRef = useRef(null);
   const lastFetchKeyRef = useRef('');
   const prevCrawlRunningRef = useRef(crawlRunning);
   const swipeRef = useRef({ x: 0, y: 0, active: false });
@@ -137,8 +182,10 @@ export default function ReportsTab({
         lastFetchKeyRef.current = '';
         setRows([]);
         setMonths([]);
+        setFetchError('');
         return;
       }
+
       const cleanRoot = String(apiRoot || '/api').replace(/\/+$/, '');
       const cleanMonth = String(monthKey || '').trim();
       const activeLegParam = legFilter && legFilter !== 'all' ? String(legFilter).trim().toUpperCase() : '';
@@ -147,8 +194,17 @@ export default function ReportsTab({
       if (!force && lastFetchKeyRef.current === fetchKey) return;
       lastFetchKeyRef.current = fetchKey;
 
+      if (abortRef.current) {
+        abortRef.current.abort();
+      }
+      const controller = new AbortController();
+      abortRef.current = controller;
+
       const rid = ++reqRef.current;
-      if (!silent) setLoading(true);
+      if (!silent) {
+        setLoading(true);
+        setFetchError('');
+      }
 
       try {
         const token = typeof getToken === 'function' ? getToken() : '';
@@ -175,11 +231,14 @@ export default function ReportsTab({
           method: 'GET',
           headers,
           credentials: 'include',
-          cache: 'no-store'
+          cache: 'no-store',
+          signal: controller.signal
         });
 
         if (rid !== reqRef.current) return;
+
         if (res.status === 401) {
+          lastFetchKeyRef.current = '';
           onSessionExpired?.();
           return;
         }
@@ -187,8 +246,18 @@ export default function ReportsTab({
         const json = await res.json().catch(() => null);
         if (rid !== reqRef.current) return;
 
+        if (!res.ok) {
+          lastFetchKeyRef.current = '';
+          if (!silent) {
+            setRows([]);
+            setFetchError(json?.message || `Unable to load live report (${res.status}).`);
+          }
+          return;
+        }
+
         if (json?.success && Array.isArray(json.data)) {
           setRows(json.data);
+          setFetchError('');
           if (Array.isArray(json.months) && json.months.length > 0) {
             setMonths(json.months);
           }
@@ -196,9 +265,13 @@ export default function ReportsTab({
           setRows([]);
         }
       } catch (e) {
+        if (e?.name === 'AbortError') return;
         if (rid === reqRef.current) {
           lastFetchKeyRef.current = '';
-          if (!silent) setRows([]);
+          if (!silent) {
+            setRows([]);
+            setFetchError('Network or server error while loading live records. Tap Retry.');
+          }
         }
       } finally {
         if (rid === reqRef.current && !silent) {
@@ -211,6 +284,9 @@ export default function ReportsTab({
 
   useEffect(() => {
     loadMatrix({ force: false, silent: false });
+    return () => {
+      if (abortRef.current) abortRef.current.abort();
+    };
   }, [loadMatrix]);
 
   useEffect(() => {
@@ -283,37 +359,39 @@ export default function ReportsTab({
   const primaryMonth = months[0] || '';
   const effectiveMonth = String(monthKey || primaryMonth || '');
   const explicitlyWantsTerminated = /\bterminated\b/i.test(searchInput);
+  const explicitlyWantsZeroPv = /\b(inactive|zero\s*pv|0\s*pv|pv\s*=\s*0)\b/i.test(searchInput);
 
   const buyersInMonth = useMemo(
     () =>
       rows.filter((r) => {
         if (!explicitlyWantsTerminated && isTerminatedRow(r)) return false;
-        const pv = getRowSelectedPv(r, effectiveMonth, primaryMonth);
-        const amt = getRowSelectedAmt(r, effectiveMonth, primaryMonth);
+        if (explicitlyWantsZeroPv || explicitlyWantsTerminated) return true;
+        const pv = getRowSelectedPv(r, effectiveMonth, primaryMonth, currentMonthKey);
+        const amt = getRowSelectedAmt(r, effectiveMonth, primaryMonth, currentMonthKey);
         return pv > 0 || amt > 0;
       }),
-    [rows, effectiveMonth, primaryMonth, explicitlyWantsTerminated]
+    [rows, effectiveMonth, primaryMonth, currentMonthKey, explicitlyWantsTerminated, explicitlyWantsZeroPv]
   );
 
   const legOptions = useMemo(() => {
-    const allBuyersPv = buyersInMonth.reduce(
-      (s, r) => s + getRowSelectedPv(r, effectiveMonth, primaryMonth),
-      0
-    );
-    const allBuyersAmt = buyersInMonth.reduce(
-      (s, r) => s + getRowSelectedAmt(r, effectiveMonth, primaryMonth),
-      0
-    );
+    const rowsRepresentAll = legFilter === 'all' && !serverQuery;
+    const allBuyersPv = rowsRepresentAll
+      ? buyersInMonth.reduce((s, r) => s + getRowSelectedPv(r, effectiveMonth, primaryMonth, currentMonthKey), 0)
+      : 0;
+    const allBuyersAmt = rowsRepresentAll
+      ? buyersInMonth.reduce((s, r) => s + getRowSelectedAmt(r, effectiveMonth, primaryMonth, currentMonthKey), 0)
+      : 0;
 
     const perLegs = directLegs.map((l, i) => {
       const letter = l.leg || String.fromCharCode(65 + i);
-      const legRows = buyersInMonth.filter((r) => matchesLeg(r, letter));
+      const canUseRowsForLeg = !serverQuery && (legFilter === 'all' || String(legFilter).toUpperCase() === String(letter).toUpperCase());
+      const legRows = canUseRowsForLeg ? buyersInMonth.filter((r) => matchesLeg(r, letter)) : [];
       const rowsPv = legRows.reduce(
-        (s, r) => s + getRowSelectedPv(r, effectiveMonth, primaryMonth),
+        (s, r) => s + getRowSelectedPv(r, effectiveMonth, primaryMonth, currentMonthKey),
         0
       );
       const rowsAmt = legRows.reduce(
-        (s, r) => s + getRowSelectedAmt(r, effectiveMonth, primaryMonth),
+        (s, r) => s + getRowSelectedAmt(r, effectiveMonth, primaryMonth, currentMonthKey),
         0
       );
       const officialPv = toNum(l.total_leg_subtree_pv ?? l.pv ?? 0);
@@ -323,26 +401,33 @@ export default function ReportsTab({
       return {
         leg: letter,
         label: `Leg ${letter}`,
-        count: Math.max(officialBuyers, legRows.length),
-        pv: Math.max(officialPv, rowsPv),
-        amt: Math.max(officialAmt, rowsAmt)
+        count: canUseRowsForLeg ? Math.max(officialBuyers, legRows.length) : officialBuyers,
+        pv: officialPv > 0 ? officialPv : rowsPv,
+        amt: officialAmt > 0 ? officialAmt : rowsAmt
       };
     });
+
+    const officialTotalPv = toNum(totalNetworkPv);
+    const officialTotalAmt = toNum(totalTeamRepurchaseAmt);
+    const officialTotalBuyers = toNum(activeCount);
 
     return [
       {
         leg: 'all',
         label: 'All',
-        count: Math.max(toNum(activeCount), buyersInMonth.length),
-        pv: Math.max(toNum(totalNetworkPv), allBuyersPv),
-        amt: Math.max(toNum(totalTeamRepurchaseAmt), allBuyersAmt)
+        count: rowsRepresentAll ? Math.max(officialTotalBuyers, buyersInMonth.length) : officialTotalBuyers,
+        pv: officialTotalPv > 0 ? officialTotalPv : allBuyersPv,
+        amt: officialTotalAmt > 0 ? officialTotalAmt : allBuyersAmt
       },
       ...perLegs
     ];
   }, [
     buyersInMonth,
+    legFilter,
+    serverQuery,
     effectiveMonth,
     primaryMonth,
+    currentMonthKey,
     directLegs,
     activeCount,
     totalNetworkPv,
@@ -368,10 +453,10 @@ export default function ReportsTab({
 
     return [...searched].sort(
       (a, b) =>
-        getRowSelectedPv(b, effectiveMonth, primaryMonth) -
-        getRowSelectedPv(a, effectiveMonth, primaryMonth)
+        getRowSelectedPv(b, effectiveMonth, primaryMonth, currentMonthKey) -
+        getRowSelectedPv(a, effectiveMonth, primaryMonth, currentMonthKey)
     );
-  }, [buyersInMonth, legFilter, searchInput, effectiveMonth, primaryMonth]);
+  }, [buyersInMonth, legFilter, searchInput, effectiveMonth, primaryMonth, currentMonthKey]);
 
   useEffect(() => {
     setVisibleCount(BATCH_SIZE);
@@ -408,21 +493,21 @@ export default function ReportsTab({
   const totals = useMemo(() => {
     const listTotals = filteredRows.reduce(
       (acc, r) => ({
-        pv: acc.pv + getRowSelectedPv(r, effectiveMonth, primaryMonth),
-        amt: acc.amt + getRowSelectedAmt(r, effectiveMonth, primaryMonth)
+        pv: acc.pv + getRowSelectedPv(r, effectiveMonth, primaryMonth, currentMonthKey),
+        amt: acc.amt + getRowSelectedAmt(r, effectiveMonth, primaryMonth, currentMonthKey)
       }),
       { pv: 0, amt: 0 }
     );
     const hasSearch = Boolean(searchInput.trim());
     if (!hasSearch && activeLegOption) {
       return {
-        pv: Math.max(activeLegOption.pv, listTotals.pv),
-        amt: Math.max(activeLegOption.amt, listTotals.amt),
+        pv: activeLegOption.pv > 0 ? activeLegOption.pv : listTotals.pv,
+        amt: activeLegOption.amt > 0 ? activeLegOption.amt : listTotals.amt,
         buyers: Math.max(activeLegOption.count, filteredRows.length)
       };
     }
     return { pv: listTotals.pv, amt: listTotals.amt, buyers: filteredRows.length };
-  }, [filteredRows, effectiveMonth, primaryMonth, searchInput, activeLegOption]);
+  }, [filteredRows, effectiveMonth, primaryMonth, currentMonthKey, searchInput, activeLegOption]);
 
   const onTouchStart = (e) => {
     if (!e.touches?.[0]) return;
@@ -534,14 +619,26 @@ export default function ReportsTab({
             />
             <div style={{ marginTop: 10 }}>Loading records...</div>
           </div>
+        ) : fetchError ? (
+          <div className="ll-empty">
+            <div>{fetchError}</div>
+            <button
+              type="button"
+              className="ll-btn p"
+              style={{ marginTop: 10, height: 34, padding: '0 14px', fontSize: 12.5 }}
+              onClick={() => loadMatrix({ force: true, silent: false })}
+            >
+              Retry
+            </button>
+          </div>
         ) : visibleRows.length > 0 ? (
           <>
             {visibleRows.map((row, i) => (
               <ReportRow
                 key={row.buyer_id}
                 row={row}
-                pv={getRowSelectedPv(row, effectiveMonth, primaryMonth)}
-                amt={getRowSelectedAmt(row, effectiveMonth, primaryMonth)}
+                pv={getRowSelectedPv(row, effectiveMonth, primaryMonth, currentMonthKey)}
+                amt={getRowSelectedAmt(row, effectiveMonth, primaryMonth, currentMonthKey)}
                 rank={i + 1}
                 onOpen={onOpenMember}
                 formatNumber={formatNumber}

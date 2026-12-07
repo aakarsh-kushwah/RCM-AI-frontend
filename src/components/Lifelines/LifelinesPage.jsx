@@ -40,7 +40,12 @@ const EMPTY_PURCHASERS_PAYLOAD = {
 };
 
 const numberFmt = new Intl.NumberFormat('en-IN');
-const formatNumber = (v) => numberFmt.format(Number(v || 0));
+const formatDecimal2 = (v) => {
+  const num = Number(v || 0);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 100) / 100;
+};
+const formatNumber = (v) => numberFmt.format(formatDecimal2(v));
 
 const formatCompactIndian = (v, { compactFrom = 1e5 } = {}) => {
   const num = Number(v || 0);
@@ -59,7 +64,7 @@ const formatCompactIndian = (v, { compactFrom = 1e5 } = {}) => {
     const str = lk.toFixed(lk >= 10 ? 1 : 2).replace(/\.0+$|(\.\d*[1-9])0+$/, '$1');
     return `${sign}${str} L`;
   }
-  return numberFmt.format(Math.round(num));
+  return numberFmt.format(formatDecimal2(num));
 };
 
 const nid = (n) => String(n?.buyer_id ?? n?.id ?? '');
