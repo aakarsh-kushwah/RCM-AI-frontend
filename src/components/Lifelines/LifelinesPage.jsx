@@ -9,7 +9,6 @@ import * as lifelinesApi from '../../services/lifelinesApiClient';
 import ActiveBuildersTab from './ActiveBuildersTab';
 import ReportsTab from './ReportsTab';
 import TeamTree from '../Lifelines/TeamTree';
-import ActivePurchasersDrawer from './ActivePurchasersDrawer';
 import { BrandBar, OverviewHero, OverviewBody } from './OverviewHero';
 import './LifelinesPage.css';
 
@@ -456,6 +455,7 @@ export default function LifelinesPage() {
 
   const [overview, setOverview] = useState(null);
   const [activeTab, setActiveTab] = useState('overview');
+  const [selectedLeg, setSelectedLeg] = useState('all');
   const [treeRefreshToken, setTreeRefreshToken] = useState(0);
 
   const [selectedMember, setSelectedMember] = useState(null);
@@ -468,9 +468,6 @@ export default function LifelinesPage() {
   const monthKey = `${selectedYear}${selectedMonth}`;
   const isViewingPastMonth = monthKey !== currentMonthKey;
 
-  const [purchasersOpen, setPurchasersOpen] = useState(false);
-  const [purchasersLeg, setPurchasersLeg] = useState('all');
-  const [purchasersLoading, setPurchasersLoading] = useState(false);
   const [purchasersPayload, setPurchasersPayload] = useState(EMPTY_PURCHASERS_PAYLOAD);
 
   const [gate, setGate] = useState(Boolean(initialId));
@@ -482,7 +479,6 @@ export default function LifelinesPage() {
   const activeIdRef = useRef(activeBuyerId);
   const monthKeyRef = useRef(monthKey);
   const isPastMonthRef = useRef(isViewingPastMonth);
-  const purchasersOpenRef = useRef(purchasersOpen);
   const purchasersPayloadRef = useRef(purchasersPayload);
   const refreshingRef = useRef(refreshing);
   const loadAllInflightRef = useRef(null);
@@ -502,7 +498,6 @@ export default function LifelinesPage() {
 
   useEffect(() => { activeIdRef.current = activeBuyerId; }, [activeBuyerId]);
   useEffect(() => { monthKeyRef.current = monthKey; isPastMonthRef.current = isViewingPastMonth; }, [monthKey, isViewingPastMonth]);
-  useEffect(() => { purchasersOpenRef.current = purchasersOpen; }, [purchasersOpen]);
   useEffect(() => { purchasersPayloadRef.current = purchasersPayload; }, [purchasersPayload]);
   useEffect(() => { refreshingRef.current = refreshing; }, [refreshing]);
 
@@ -524,7 +519,7 @@ export default function LifelinesPage() {
     loadedPurchasersKeyRef.current = '';
     setOverview(null);
     setPurchasersPayload(EMPTY_PURCHASERS_PAYLOAD);
-    setPurchasersOpen(false);
+    setSelectedLeg('all');
     setSelectedMember(null);
     setDrawerOpen(false);
     setSyncing(false);
@@ -582,7 +577,7 @@ export default function LifelinesPage() {
     return reqPromise;
   }, [handleSessionExpired]);
 
-  const loadPurchasers = useCallback(async (id, mKey, sid, { force = false, silent = false } = {}) => {
+  const loadPurchasers = useCallback(async (id, mKey, sid, { force = false } = {}) => {
     if (!id || !mKey) return null;
     const stateKey = `${id}:${mKey}`;
     const inflightKey = `${id}:${mKey}:${sid}`;
@@ -605,7 +600,6 @@ export default function LifelinesPage() {
     }
 
     const rid = ++purchasersReqRef.current;
-    if (!silent) setPurchasersLoading(true);
 
     const reqPromise = (async () => {
       try {
@@ -648,18 +642,12 @@ export default function LifelinesPage() {
       } catch (e) {
         if (sid === sessionRef.current && rid === purchasersReqRef.current) {
           loadedPurchasersKeyRef.current = '';
-          if (!silent) {
-            setPurchasersPayload(EMPTY_PURCHASERS_PAYLOAD);
-          }
           if (e.status === 401) handleSessionExpired();
         }
         return null;
       } finally {
         if (purchasersInflightRef.current.get(inflightKey) === reqPromise) {
           purchasersInflightRef.current.delete(inflightKey);
-        }
-        if (!silent && sid === sessionRef.current && rid === purchasersReqRef.current) {
-          setPurchasersLoading(false);
         }
       }
     })();
@@ -668,22 +656,11 @@ export default function LifelinesPage() {
     return reqPromise;
   }, [handleSessionExpired]);
 
-  const handleRefreshPurchasers = useCallback(() => {
-    const id = activeIdRef.current;
-    const mKey = monthKeyRef.current;
-    if (!id) return;
-    loadPurchasers(id, mKey, sessionRef.current, { force: true, silent: false });
-  }, [loadPurchasers]);
-
-  const openPurchasersModal = useCallback((initialLeg = 'all') => {
-    setPurchasersLeg(initialLeg);
-    setPurchasersOpen(true);
-    const id = activeIdRef.current;
-    const mKey = monthKeyRef.current;
-    if (id) {
-      loadPurchasers(id, mKey, sessionRef.current, { force: false, silent: false });
-    }
-  }, [loadPurchasers]);
+  const openLegInReports = useCallback((initialLeg = 'all') => {
+    const cleanLeg = String(initialLeg || 'all').replace(/^leg\s*/i, '').trim() || 'all';
+    setSelectedLeg(cleanLeg.toLowerCase() === 'all' ? 'all' : cleanLeg.toUpperCase());
+    setActiveTab('assistant');
+  }, []);
 
   const verifyLiveOnVisit = useCallback(async (id, sid) => {
     try {
@@ -735,10 +712,7 @@ export default function LifelinesPage() {
         await loadOverview(id, mKey, isPast, sid, { force: true });
         if (sid !== sessionRef.current) return;
 
-        await loadPurchasers(id, mKey, sid, {
-          force: true,
-          silent: !purchasersOpenRef.current
-        });
+        await loadPurchasers(id, mKey, sid, { force: true });
       } finally {
         if (loadAllInflightRef.current === runPromise) {
           loadAllInflightRef.current = null;
@@ -762,10 +736,7 @@ export default function LifelinesPage() {
     if (!id) return;
     const sid = sessionRef.current;
     loadOverview(id, monthKey, isViewingPastMonth, sid);
-    loadPurchasers(id, monthKey, sid, {
-      force: false,
-      silent: !purchasersOpenRef.current
-    });
+    loadPurchasers(id, monthKey, sid, { force: false });
   }, [monthKey, isViewingPastMonth, loadOverview, loadPurchasers]);
 
   const handleSyncComplete = useCallback(() => {
@@ -787,10 +758,7 @@ export default function LifelinesPage() {
       overviewCacheRef.current.clear();
       loadedPurchasersKeyRef.current = '';
       setTreeRefreshToken((t) => t + 1);
-      loadPurchasers(activeBuyerId, monthKeyRef.current, sessionRef.current, {
-        force: true,
-        silent: !purchasersOpenRef.current
-      });
+      loadPurchasers(activeBuyerId, monthKeyRef.current, sessionRef.current, { force: true });
     };
     socket.on('tree:new-joining', onNewJoining);
     return () => {
@@ -799,16 +767,15 @@ export default function LifelinesPage() {
   }, [activeBuyerId, loadPurchasers]);
 
   useEffect(() => {
-    if (!drawerOpen && !purchasersOpen) return undefined;
+    if (!drawerOpen) return undefined;
     const onKey = (e) => {
       if (e.key === 'Escape') {
         setDrawerOpen(false);
-        setPurchasersOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [drawerOpen, purchasersOpen]);
+  }, [drawerOpen]);
 
   useEffect(() => {
     if (!notice) return undefined;
@@ -1257,7 +1224,7 @@ export default function LifelinesPage() {
             terminatedCount={terminatedCount}
             totalTeamCount={totalTeamCount}
             activePct={activePct}
-            onOpenPurchasers={openPurchasersModal}
+            onOpenPurchasers={openLegInReports}
             onOpenTree={() => setActiveTab('tree')}
             Avatar={Avatar}
             HealthBar={HealthBar}
@@ -1297,6 +1264,8 @@ export default function LifelinesPage() {
           <ReportsTab
             buyerId={activeBuyerId}
             monthKey={monthKey}
+            selectedLeg={selectedLeg}
+            onSelectLeg={setSelectedLeg}
             setSelectedYear={setSelectedYear}
             setSelectedMonth={setSelectedMonth}
             directLegs={directLegs}
@@ -1338,29 +1307,6 @@ export default function LifelinesPage() {
           <div className="ll-card ll-empty">Connect your account to open Your Group.</div>
         )}
       </div>
-
-      <ActivePurchasersDrawer
-        open={purchasersOpen}
-        onClose={() => setPurchasersOpen(false)}
-        onRefresh={handleRefreshPurchasers}
-        leg={purchasersLeg}
-        onLegChange={setPurchasersLeg}
-        loading={purchasersLoading}
-        payload={purchasersPayload}
-        activeCount={activeCount}
-        isViewingPastMonth={isViewingPastMonth}
-        monthKey={monthKey}
-        selectedYear={selectedYear}
-        setSelectedYear={setSelectedYear}
-        selectedMonth={selectedMonth}
-        setSelectedMonth={setSelectedMonth}
-        years={years}
-        colors={COLORS}
-        formatNumber={formatNumber}
-        formatMonthKeyLabel={formatMonthKeyLabel}
-        Avatar={Avatar}
-        MonthYearPicker={MonthYearPicker}
-      />
 
       {drawerOpen && selectedMember && (
         <div className="ll-ov" onClick={() => setDrawerOpen(false)}>

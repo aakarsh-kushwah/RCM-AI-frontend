@@ -6,6 +6,7 @@ import {
   Repeat,
   UserX,
   UserCheck,
+  UserPlus,
   ShieldAlert,
   WifiOff,
   Bell,
@@ -21,7 +22,9 @@ import {
   ArrowLeft,
   TrendingUp,
   Crown,
-  Trophy
+  Trophy,
+  RefreshCw,
+  GitBranch
 } from 'lucide-react';
 import './ReportsTab.css';
 
@@ -31,11 +34,12 @@ import './ReportsTab.css';
 
 const BATCH_SIZE = 50;
 const CRAWL_POLL_MS = 25000;
+const ALERTS_POLL_MS = 30000;
 const SCREEN_MODES = ['active', 'inactive', 'terminated'];
-const NOTIF_STORAGE_PREFIX = 'rcm_purchase_notifs_v2_';
-const MAX_NOTIFS = 120;
+const NOTIF_STORAGE_PREFIX = 'rcm_purchase_notifs_v3_';
+const MAX_NOTIFS = 150;
 const NOTIF_PAGE = 40;
-const TAG_PRIORITY = { NEW: 0, REPEAT: 1, UPDATED: 2 };
+const TAG_PRIORITY = { JOINING: 0, NEW: 1, REPEAT: 2, UPDATED: 3 };
 
 const isServerQueryText = (q) =>
   /(pv|terminated|inactive|greater|less|above|below|>|<|leg\s+[a-z])/i.test(q);
@@ -63,6 +67,22 @@ const getTodayKeyIst = () => {
   } catch {
     const d = new Date();
     return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  }
+};
+
+const getDateKeyIstFromIso = (iso) => {
+  if (!iso) return getTodayKeyIst();
+  try {
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return getTodayKeyIst();
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(dt);
+  } catch {
+    return getTodayKeyIst();
   }
 };
 
@@ -213,6 +233,56 @@ const isNewPurchaserRow = (row) => {
   if (!row || isTerminatedRow(row)) return false;
   if (isRepeatPurchaserRow(row)) return false;
   return row.isNewPurchaser === true || row.is_new_purchaser === true;
+};
+
+const normalizeServerAlert = (raw) => {
+  if (!raw) return null;
+  const rawType = String(raw.alert_type || raw.tagType || 'NEW_BILL').toUpperCase();
+  const tagType =
+    rawType === 'NEW_JOINING' || rawType === 'JOINING'
+      ? 'JOINING'
+      : rawType === 'REPEAT_BILL' || rawType === 'REPEAT'
+        ? 'REPEAT'
+        : rawType === 'NEW_BILL' || rawType === 'NEW'
+          ? 'NEW'
+          : 'UPDATED';
+
+  const recordedAt = raw.created_at || raw.recordedAt || new Date().toISOString();
+  const buyerId = raw.buyer_id;
+  const buyerName = raw.buyer_name || raw.name || `Associate #${buyerId}`;
+  const key = raw.alert_key || raw.key || `${raw.month_key || ''}|${buyerId}|${rawType}|${Math.round(toNum(raw.pv))}`;
+
+  return {
+    id: String(raw.id || `${buyerId}_${key}`),
+    dbId: Number(raw.id) || null,
+    key,
+    buyer_id: buyerId,
+    name: buyerName,
+    leg: raw.leg || '',
+    level: toNum(raw.level || 0),
+    district: raw.district || '',
+    pv: toNum(raw.pv || 0),
+    prevPv: toNum(raw.prev_pv || 0),
+    addedPv: toNum(raw.added_pv || 0),
+    amt: toNum(raw.amt || 0),
+    sponsorId: raw.sponsor_id || null,
+    sponsorName: raw.sponsor_name || '',
+    parentId: raw.parent_id || null,
+    parentName: raw.parent_name || '',
+    joinDate: raw.join_date || '',
+    tagType,
+    eventDateKey: getDateKeyIstFromIso(recordedAt),
+    recordedAt,
+    read: raw.is_read !== undefined ? Boolean(Number(raw.is_read)) : Boolean(raw.read),
+    rawRow: {
+      buyer_id: buyerId,
+      name: buyerName,
+      leg_type: raw.leg || '',
+      district: raw.district || '',
+      self_pv: toNum(raw.pv || 0),
+      repurchase_amt: toNum(raw.amt || 0)
+    }
+  };
 };
 
 /* ------------------------------------------------------------------ */
@@ -401,17 +471,18 @@ const MonthSheet = memo(function MonthSheet({ open, options, selectedKey, onPick
 });
 
 /* ------------------------------------------------------------------ */
-/* Notification centre: full screen, Instagram-style                   */
+/* Notification centre: Real-Time Bills + New Joinings (Sponsor/Tree)  */
 /* ------------------------------------------------------------------ */
 
 const NOTIF_FILTERS = [
   { id: 'ALL', label: 'All' },
-  { id: 'NEW', label: 'New' },
-  { id: 'REPEAT', label: '2nd+' },
-  { id: 'UPDATED', label: 'Updated' }
+  { id: 'JOINING', label: 'Joinings' },
+  { id: 'NEW', label: 'New Bill' },
+  { id: 'REPEAT', label: '2nd+ Repeat' }
 ];
 
 const NOTIF_TEXT = {
+  JOINING: 'joined your downline group',
   NEW: 'made a first purchase',
   REPEAT: 'made a 2nd+ purchase',
   UPDATED: 'increased their purchase'
@@ -420,6 +491,9 @@ const NOTIF_TEXT = {
 const NotificationCenter = memo(function NotificationCenter({
   open,
   items,
+  checkingLive,
+  liveCheckBanner,
+  onCheckLive,
   onClose,
   onOpenMember,
   onMarkAllRead,
@@ -446,21 +520,31 @@ const NotificationCenter = memo(function NotificationCenter({
   }, [filter]);
 
   const counts = useMemo(() => {
-    const c = { ALL: items.length, NEW: 0, REPEAT: 0, UPDATED: 0 };
-    for (const n of items) if (c[n.tagType] !== undefined) c[n.tagType] += 1;
+    const c = { ALL: items.length, JOINING: 0, NEW: 0, REPEAT: 0 };
+    for (const n of items) {
+      if (n.tagType === 'JOINING') c.JOINING += 1;
+      else if (n.tagType === 'NEW') c.NEW += 1;
+      else if (n.tagType === 'REPEAT' || n.tagType === 'UPDATED') c.REPEAT += 1;
+    }
     return c;
   }, [items]);
 
   const unread = useMemo(() => items.filter((n) => n.read === false).length, [items]);
 
   const filtered = useMemo(() => {
-    const list = filter === 'ALL' ? items : items.filter((n) => n.tagType === filter);
+    const list =
+      filter === 'ALL'
+        ? items
+        : filter === 'REPEAT'
+          ? items.filter((n) => n.tagType === 'REPEAT' || n.tagType === 'UPDATED')
+          : items.filter((n) => n.tagType === filter);
     return [...list].sort((a, b) => {
-      if (a.eventDateKey !== b.eventDateKey) return a.eventDateKey < b.eventDateKey ? 1 : -1;
+      const ta = new Date(a.recordedAt).getTime() || 0;
+      const tb = new Date(b.recordedAt).getTime() || 0;
+      if (tb !== ta) return tb - ta;
       const pa = TAG_PRIORITY[a.tagType] ?? 3;
       const pb = TAG_PRIORITY[b.tagType] ?? 3;
-      if (pa !== pb) return pa - pb;
-      return String(b.recordedAt).localeCompare(String(a.recordedAt));
+      return pa - pb;
     });
   }, [items, filter]);
 
@@ -508,21 +592,31 @@ const NotificationCenter = memo(function NotificationCenter({
   };
 
   return createPortal(
-    <div className="rp-portal rp-nc" role="dialog" aria-modal="true" aria-label="Purchase alerts">
+    <div className="rp-portal rp-nc" role="dialog" aria-modal="true" aria-label="Group activity alerts">
       <div className="rp-nc-shell">
         <header className="rp-nc-head">
           <button type="button" className="rp-icon-btn" onClick={onClose} aria-label="Back">
             <ArrowLeft size={18} />
           </button>
           <div className="rp-nc-title">
-            <h4>Purchase alerts</h4>
+            <h4>Group alerts</h4>
             <p>
-              {unread > 0 ? `${formatNumber(unread)} unread` : 'You are all caught up'}
+              {unread > 0 ? `${formatNumber(unread)} unread` : 'All caught up'}
               {' · '}
               {formatNumber(items.length)} total
             </p>
           </div>
           <div className="rp-nc-actions">
+            <button
+              type="button"
+              className={`rp-live-btn${checkingLive ? ' is-busy' : ''}`}
+              onClick={onCheckLive}
+              disabled={checkingLive}
+              title="Check live bills & new joinings now"
+            >
+              <RefreshCw size={13} className={checkingLive ? 'is-spinning' : ''} />
+              <span>{checkingLive ? 'Checking…' : 'Check Live'}</span>
+            </button>
             <button
               type="button"
               className="rp-icon-btn"
@@ -545,6 +639,12 @@ const NotificationCenter = memo(function NotificationCenter({
             </button>
           </div>
         </header>
+
+        {liveCheckBanner && (
+          <div className="rp-live-banner" role="status">
+            {liveCheckBanner}
+          </div>
+        )}
 
         {confirmClear && (
           <div className="rp-nc-confirm" role="alertdialog">
@@ -591,8 +691,8 @@ const NotificationCenter = memo(function NotificationCenter({
               </span>
               <h5>No alerts yet</h5>
               <p>
-                New and repeat purchases in the live month show up here the moment your group updates. New buyers
-                are listed first.
+                New bills, 2nd+ repeat purchases, and new downline joinings (with sponsor & placement) appear here
+                automatically. Tap <b>Check Live</b> anytime to scan now.
               </p>
             </div>
           ) : (
@@ -601,6 +701,8 @@ const NotificationCenter = memo(function NotificationCenter({
                 <h6>{sec.title}</h6>
                 {sec.list.map((n) => {
                   const tag = n.tagType || 'UPDATED';
+                  const isJoining = tag === 'JOINING';
+                  const isRepeat = tag === 'REPEAT' || tag === 'UPDATED';
                   return (
                     <div
                       key={n.id}
@@ -618,25 +720,75 @@ const NotificationCenter = memo(function NotificationCenter({
                       <span className="rp-ring">
                         <span className="rp-avatar sm">{initialsOf(n.name, n.buyer_id)}</span>
                         <span className="rp-ring-ic">
-                          {tag === 'NEW' ? <Sparkles size={10} /> : tag === 'REPEAT' ? <Repeat size={10} /> : <TrendingUp size={10} />}
+                          {isJoining ? (
+                            <UserPlus size={10} />
+                          ) : tag === 'NEW' ? (
+                            <Sparkles size={10} />
+                          ) : isRepeat ? (
+                            <Repeat size={10} />
+                          ) : (
+                            <TrendingUp size={10} />
+                          )}
                         </span>
                       </span>
+
                       <span className="rp-nc-body">
                         <span className="rp-nc-line">
                           <b>{n.name}</b> {NOTIF_TEXT[tag] || NOTIF_TEXT.UPDATED}
                         </span>
+
+                        {isJoining && (n.sponsorId || n.sponsorName || n.parentId || n.parentName) && (
+                          <span className="rp-nc-join-box">
+                            {(n.sponsorName || n.sponsorId) && (
+                              <span>
+                                <UserCheck size={11} />
+                                <em>Sponsor:</em>{' '}
+                                <b>
+                                  {n.sponsorName || `ID ${n.sponsorId}`}
+                                  {n.sponsorName && n.sponsorId ? ` (${n.sponsorId})` : ''}
+                                </b>
+                              </span>
+                            )}
+                            {(n.parentName || n.parentId) && (
+                              <span>
+                                <GitBranch size={11} />
+                                <em>Placed under:</em>{' '}
+                                <b>
+                                  {n.parentName || `ID ${n.parentId}`}
+                                  {n.parentName && n.parentId ? ` (${n.parentId})` : ''}
+                                </b>
+                                {n.level > 0 && <i className="lvl"> · L{n.level}</i>}
+                              </span>
+                            )}
+                          </span>
+                        )}
+
+                        {!isJoining && isRepeat && n.prevPv > 0 && n.addedPv > 0 && (
+                          <span className="rp-nc-delta">
+                            +{formatCompactIndian(n.addedPv)} PV added ({formatNumber(n.prevPv)} → {formatNumber(n.pv)} PV)
+                          </span>
+                        )}
+
                         <span className="rp-nc-sub">
                           <span>ID {n.buyer_id}</span>
                           {n.leg && <span className="lg">{n.leg}</span>}
+                          {n.joinDate && isJoining && <span className="jdate">Joined {n.joinDate}</span>}
                           {n.district && <span className="dist">{n.district}</span>}
                           <span className="when">
                             <Calendar size={10} /> {timeAgo(n.recordedAt)}
                           </span>
                         </span>
                       </span>
+
                       <span className="rp-nc-amt">
-                        <b>{formatCompactIndian(n.pv)} PV</b>
-                        <small>₹{formatCompactIndian(n.amt)}</small>
+                        {n.pv > 0 ? (
+                          <>
+                            <b className="pv-green">{formatCompactIndian(n.pv)} PV</b>
+                            <small>₹{formatCompactIndian(n.amt)}</small>
+                          </>
+                        ) : (
+                          <span className="rp-join-pill">NEW ID</span>
+                        )}
                       </span>
                       {n.read === false && <span className="rp-dot" aria-label="Unread" />}
                     </div>
@@ -715,7 +867,6 @@ const ReportRow = memo(function ReportRow({
         }
       }}
     >
-      {/* serial number for every member; crown/medals for Top 3 and gold pill for Top 4-10 */}
       <span className={rankClasses}>
         {active && rank === 1 && <Crown size={10} strokeWidth={2.6} className="rp-crown" aria-hidden="true" />}
         <span>{rank}</span>
@@ -784,7 +935,7 @@ const ReportRow = memo(function ReportRow({
 });
 
 /* ------------------------------------------------------------------ */
-/* Main component (props are unchanged, so it is a drop-in)            */
+/* Main component                                                      */
 /* ------------------------------------------------------------------ */
 
 export default function ReportsTab({
@@ -800,6 +951,7 @@ export default function ReportsTab({
   terminatedCount = 0,
   availableMonthKeys = [],
   crawlRunning = false,
+  socket = null,
   apiRoot = '/api',
   getToken,
   formatNumber,
@@ -826,7 +978,9 @@ export default function ReportsTab({
   const [notifOpen, setNotifOpen] = useState(false);
   const [monthOpen, setMonthOpen] = useState(false);
   const [savedNotifs, setSavedNotifs] = useState([]);
-  // Re-evaluated every minute so the "Live" month rolls over on its own (e.g. 1 Jan).
+  const [serverUnread, setServerUnread] = useState(null);
+  const [checkingLive, setCheckingLive] = useState(false);
+  const [liveCheckBanner, setLiveCheckBanner] = useState('');
   const [currentMonthKey, setCurrentMonthKey] = useState(getCurrentMonthKey);
 
   const modeCacheRef = useRef(new Map());
@@ -841,8 +995,6 @@ export default function ReportsTab({
   const loadingMoreRef = useRef(false);
   const rootRef = useRef(null);
 
-  // "Wind" on scroll: flags flutter harder while the page is moving.
-  // Toggles a class directly on the root, so scrolling never re-renders the list.
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     let calmTimer = null;
@@ -860,11 +1012,8 @@ export default function ReportsTab({
     };
   }, []);
 
-  // Notification bookkeeping (refs, so no stale closures or side effects inside state updaters)
   const notifsRef = useRef([]);
-  const snapRef = useRef(new Map());
   const alertKeysRef = useRef(new Set());
-  const lastFetchKindRef = useRef('first'); // 'first' | 'poll' | 'append'
 
   useEffect(() => {
     rowsLenRef.current = rows.length;
@@ -888,10 +1037,35 @@ export default function ReportsTab({
     };
   }, []);
 
-  /* ---------------- persistent notification history ---------------- */
+  const buildAuthHeaders = useCallback(() => {
+    const token = typeof getToken === 'function' ? getToken() : '';
+    const headers = { 'Content-Type': 'application/json' };
+    if (token) {
+      headers['x-lifelines-token'] = token;
+      headers.Authorization = `Bearer ${token}`;
+    }
+    return headers;
+  }, [getToken]);
+
+  /* ---------------- persistent + server-synced alerts ---------------- */
+
+  const commitNotifs = useCallback(
+    (next) => {
+      const list = next.slice(0, MAX_NOTIFS);
+      notifsRef.current = list;
+      alertKeysRef.current = new Set(list.map((n) => n.key).filter(Boolean));
+      setSavedNotifs(list);
+      if (!buyerId || typeof window === 'undefined') return;
+      try {
+        window.localStorage.setItem(`${NOTIF_STORAGE_PREFIX}${buyerId}`, JSON.stringify(list));
+      } catch {
+        // ignore storage quota errors
+      }
+    },
+    [buyerId]
+  );
 
   useEffect(() => {
-    snapRef.current = new Map();
     alertKeysRef.current = new Set();
     let list = [];
     if (buyerId && typeof window !== 'undefined') {
@@ -906,34 +1080,119 @@ export default function ReportsTab({
     for (const n of list) if (n?.key) alertKeysRef.current.add(n.key);
     notifsRef.current = list;
     setSavedNotifs(list);
+    setServerUnread(null);
   }, [buyerId]);
 
-  const commitNotifs = useCallback(
-    (next) => {
-      const list = next.slice(0, MAX_NOTIFS);
-      notifsRef.current = list;
-      setSavedNotifs(list);
-      if (!buyerId || typeof window === 'undefined') return;
-      try {
-        window.localStorage.setItem(`${NOTIF_STORAGE_PREFIX}${buyerId}`, JSON.stringify(list));
-      } catch {
-        // storage full or blocked: keep working in memory
+  const fetchServerAlerts = useCallback(async () => {
+    if (!buyerId) return;
+    try {
+      const cleanRoot = String(apiRoot || '/api').replace(/\/+$/, '');
+      const res = await fetch(`${cleanRoot}/lifelines/alerts/${buyerId}?limit=${MAX_NOTIFS}`, {
+        method: 'GET',
+        headers: buildAuthHeaders(),
+        credentials: 'include',
+        cache: 'no-store'
+      });
+      if (!res.ok) return;
+      const json = await res.json().catch(() => null);
+      if (json?.success && Array.isArray(json.data)) {
+        const normalized = json.data.map(normalizeServerAlert).filter(Boolean);
+        commitNotifs(normalized);
+        setServerUnread(toNum(json.unreadCount));
       }
-    },
-    [buyerId]
-  );
+    } catch {
+      // keep cached alerts on network hiccup
+    }
+  }, [buyerId, apiRoot, buildAuthHeaders, commitNotifs]);
 
-  const unreadCount = useMemo(() => savedNotifs.filter((n) => n.read === false).length, [savedNotifs]);
+  // Initial load + gentle background sync of server alerts
+  useEffect(() => {
+    if (!buyerId) return undefined;
+    fetchServerAlerts();
+    const id = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchServerAlerts();
+    }, ALERTS_POLL_MS);
+    return () => clearInterval(id);
+  }, [buyerId, fetchServerAlerts]);
 
-  const markAllRead = useCallback(() => {
-    if (!notifsRef.current.some((n) => n.read === false)) return;
-    commitNotifs(notifsRef.current.map((n) => (n.read === false ? { ...n, read: true } : n)));
-  }, [commitNotifs]);
+  // Real-time Socket.IO listener for instant push when a bill or new joining happens
+  useEffect(() => {
+    if (!buyerId) return undefined;
+    const handleIncomingAlert = (rawAlert) => {
+      const normalized = normalizeServerAlert(rawAlert);
+      if (!normalized || alertKeysRef.current.has(normalized.key)) return;
+      alertKeysRef.current.add(normalized.key);
+      commitNotifs([normalized, ...notifsRef.current]);
+      setServerUnread((prev) => (prev === null ? 1 : prev + 1));
+    };
 
-  const clearNotifs = useCallback(() => commitNotifs([]), [commitNotifs]);
+    const activeSocket = socket || (typeof window !== 'undefined' ? window.__rcmSocket : null);
+    if (activeSocket && typeof activeSocket.on === 'function') {
+      activeSocket.on('lifelines:alert', handleIncomingAlert);
+    }
+    const onWindowEvent = (e) => {
+      if (e?.detail) handleIncomingAlert(e.detail);
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('lifelines:alert', onWindowEvent);
+    }
+
+    return () => {
+      if (activeSocket && typeof activeSocket.off === 'function') {
+        activeSocket.off('lifelines:alert', handleIncomingAlert);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('lifelines:alert', onWindowEvent);
+      }
+    };
+  }, [buyerId, socket, commitNotifs]);
+
+  const unreadCount = useMemo(() => {
+    const localUnread = savedNotifs.filter((n) => n.read === false).length;
+    return serverUnread !== null ? Math.max(localUnread, serverUnread) : localUnread;
+  }, [savedNotifs, serverUnread]);
+
+  const markAllRead = useCallback(async () => {
+    if (notifsRef.current.some((n) => n.read === false)) {
+      commitNotifs(notifsRef.current.map((n) => (n.read === false ? { ...n, read: true } : n)));
+    }
+    setServerUnread(0);
+    if (!buyerId) return;
+    try {
+      const cleanRoot = String(apiRoot || '/api').replace(/\/+$/, '');
+      await fetch(`${cleanRoot}/lifelines/alerts/read`, {
+        method: 'POST',
+        headers: buildAuthHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ buyerId })
+      });
+    } catch {}
+  }, [buyerId, apiRoot, buildAuthHeaders, commitNotifs]);
+
+  const clearNotifs = useCallback(async () => {
+    commitNotifs([]);
+    setServerUnread(0);
+    if (!buyerId) return;
+    try {
+      const cleanRoot = String(apiRoot || '/api').replace(/\/+$/, '');
+      await fetch(`${cleanRoot}/lifelines/alerts/${buyerId}`, {
+        method: 'DELETE',
+        headers: buildAuthHeaders(),
+        credentials: 'include'
+      });
+    } catch {}
+  }, [buyerId, apiRoot, buildAuthHeaders, commitNotifs]);
+
+  const openNotifCenter = useCallback(() => {
+    setLiveCheckBanner('');
+    setNotifOpen(true);
+    fetchServerAlerts();
+  }, [fetchServerAlerts]);
 
   const closeNotif = useCallback(() => {
     setNotifOpen(false);
+    setLiveCheckBanner('');
     markAllRead();
   }, [markAllRead]);
 
@@ -964,18 +1223,12 @@ export default function ReportsTab({
       setSearchingTree(true);
       try {
         const cleanRoot = String(apiRoot || '/api').replace(/\/+$/, '');
-        const token = typeof getToken === 'function' ? getToken() : '';
-        const headers = { 'Content-Type': 'application/json' };
-        if (token) {
-          headers['x-lifelines-token'] = token;
-          headers.Authorization = `Bearer ${token}`;
-        }
         const params = new URLSearchParams({ buyerId: String(buyerId), q, limit: '40' });
         if (monthKey) params.set('monthKey', String(monthKey).trim());
 
         const res = await fetch(`${cleanRoot}/lifelines/search?${params.toString()}`, {
           method: 'GET',
-          headers,
+          headers: buildAuthHeaders(),
           credentials: 'include',
           cache: 'no-store',
           signal: controller.signal
@@ -995,7 +1248,7 @@ export default function ReportsTab({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [searchInput, buyerId, monthKey, apiRoot, getToken]);
+  }, [searchInput, buyerId, monthKey, apiRoot, buildAuthHeaders]);
 
   /* ---------------- data loading ---------------- */
 
@@ -1044,13 +1297,6 @@ export default function ReportsTab({
       }
 
       try {
-        const token = typeof getToken === 'function' ? getToken() : '';
-        const headers = { 'Content-Type': 'application/json' };
-        if (token) {
-          headers['x-lifelines-token'] = token;
-          headers.Authorization = `Bearer ${token}`;
-        }
-
         const params = {
           buyerId: String(buyerId),
           query: effectiveServerQuery,
@@ -1063,7 +1309,7 @@ export default function ReportsTab({
         const qs = new URLSearchParams(params);
         const res = await fetch(`${cleanRoot}/lifelines/assistant-query?${qs.toString()}`, {
           method: 'GET',
-          headers,
+          headers: buildAuthHeaders(),
           credentials: 'include',
           cache: 'no-store',
           signal: controller.signal
@@ -1095,9 +1341,6 @@ export default function ReportsTab({
               ? json.hasMore && json.data.length > 0
               : json.data.length >= BATCH_SIZE;
           setServerHasMore(nextHasMore);
-
-          // Tells the alert scanner where these rows came from (see scanner effect below)
-          lastFetchKindRef.current = append ? 'append' : silent ? 'poll' : 'first';
 
           setRows((prev) => {
             const nextRows = !append
@@ -1147,14 +1390,48 @@ export default function ReportsTab({
         }
       }
     },
-    [buyerId, monthKey, legFilter, effectiveServerQuery, apiRoot, getToken, onSessionExpired]
+    [buyerId, monthKey, legFilter, effectiveServerQuery, apiRoot, buildAuthHeaders, onSessionExpired]
   );
+
+  const triggerLiveAlertCheck = useCallback(async () => {
+    if (!buyerId || checkingLive) return;
+    setCheckingLive(true);
+    setLiveCheckBanner('');
+    try {
+      const cleanRoot = String(apiRoot || '/api').replace(/\/+$/, '');
+      const res = await fetch(`${cleanRoot}/lifelines/live-check/${buyerId}?checkJoinings=1`, {
+        method: 'GET',
+        headers: buildAuthHeaders(),
+        credentials: 'include',
+        cache: 'no-store'
+      });
+      const json = await res.json().catch(() => null);
+      await fetchServerAlerts();
+      if (json?.sessionExpired) {
+        setLiveCheckBanner('RCM portal session expired. Re-sync in Overview to check live.');
+      } else {
+        const joined = toNum(json?.newJoiningsDetected);
+        if (joined > 0) {
+          setLiveCheckBanner(`Live check done · ${joined} new joining${joined > 1 ? 's' : ''} detected!`);
+        } else if (json?.pvChanged || json?.deltaTriggered) {
+          setLiveCheckBanner('Live PV change detected · Updating new bills in real time…');
+          setTimeout(() => fetchServerAlerts(), 3500);
+        } else {
+          setLiveCheckBanner('Live check complete · Your group alerts are up to date.');
+        }
+      }
+      loadMatrix({ pageNum: 1, append: false, silent: true });
+    } catch {
+      setLiveCheckBanner('Could not complete live check right now.');
+    } finally {
+      setCheckingLive(false);
+    }
+  }, [buyerId, checkingLive, apiRoot, buildAuthHeaders, fetchServerAlerts, loadMatrix]);
 
   useEffect(() => {
     setConnectionBroken(false);
     const cached = modeCacheRef.current.get(cacheBucketKey);
     if (cached && Array.isArray(cached.rows) && cached.rows.length > 0) {
-      lastFetchKindRef.current = 'first';
       setRows(cached.rows);
       setTotalServerCount(cached.count || cached.rows.length);
       setServerHasMore(typeof cached.hasMore === 'boolean' ? cached.hasMore : true);
@@ -1177,15 +1454,17 @@ export default function ReportsTab({
 
     if (wasRunning && !crawlRunning && buyerId && !connectionBroken) {
       loadMatrix({ pageNum: 1, append: false, silent: true });
+      fetchServerAlerts();
     }
     if (!crawlRunning || !buyerId || connectionBroken) return undefined;
 
     const timer = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return; // no wasted calls in background tabs
+      if (typeof document !== 'undefined' && document.hidden) return;
       loadMatrix({ pageNum: 1, append: false, silent: true });
+      fetchServerAlerts();
     }, CRAWL_POLL_MS);
     return () => clearInterval(timer);
-  }, [crawlRunning, buyerId, connectionBroken, loadMatrix]);
+  }, [crawlRunning, buyerId, connectionBroken, loadMatrix, fetchServerAlerts]);
 
   /* ---------------- months ---------------- */
 
@@ -1239,75 +1518,10 @@ export default function ReportsTab({
   const primaryMonth = months[0] || '';
   const effectiveMonth = String(monthKey || primaryMonth || '');
 
-  /* ---------------- alert scanner ----------------
-   * Only scans the live month, "Active" tab, "All" legs, no search. Otherwise every
-   * filter change or next page would look like a "new purchase".
-   * - Brand-new buyers only alert on background refreshes (never on first load / paging)
-   *   and only if the server flags them new or repeat.
-   * - Each (month, buyer, type, PV) alerts once, even after reload.
-   */
-  useEffect(() => {
-    if (!buyerId || rows.length === 0) return;
-    const live = effectiveMonth === currentMonthKey;
-    if (!live || screenMode !== 'active' || legFilter !== 'all' || effectiveServerQuery !== 'all') return;
-
-    const kind = lastFetchKindRef.current;
-    const baselineReady = snapRef.current.size > 0;
-    const todayKey = getTodayKeyIst();
-    const nowIso = new Date().toISOString();
-    const fresh = [];
-
-    for (const r of rows) {
-      if (isTerminatedRow(r)) continue;
-      const pv = getRowSelectedPv(r, effectiveMonth, primaryMonth, currentMonthKey);
-      const amt = getRowSelectedAmt(r, effectiveMonth, primaryMonth, currentMonthKey);
-      if (pv <= 0 && amt <= 0) continue;
-
-      const idStr = String(r.buyer_id);
-      const snapKey = `${currentMonthKey}|${idStr}`;
-      const prev = snapRef.current.get(snapKey);
-      const isRepeat = isRepeatPurchaserRow(r);
-      const isNew = isNewPurchaserRow(r);
-      snapRef.current.set(snapKey, { pv, isRepeat });
-
-      let fire = false;
-      if (prev) {
-        fire = pv > prev.pv + 0.01 || (!prev.isRepeat && isRepeat);
-      } else {
-        fire = baselineReady && kind === 'poll' && (isNew || isRepeat);
-      }
-      if (!fire) continue;
-
-      const tagType = isRepeat ? 'REPEAT' : isNew ? 'NEW' : 'UPDATED';
-      const key = `${currentMonthKey}|${idStr}|${tagType}|${Math.round(pv)}`;
-      if (alertKeysRef.current.has(key)) continue;
-      alertKeysRef.current.add(key);
-
-      fresh.push({
-        id: `${idStr}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        key,
-        buyer_id: r.buyer_id,
-        name: r.name || `Associate #${r.buyer_id}`,
-        leg: r.leg_type || (r.leg_letter ? `Leg ${r.leg_letter}` : ''),
-        district: r.district || '',
-        pv,
-        amt,
-        tagType,
-        eventDateKey: todayKey,
-        recordedAt: nowIso,
-        read: false,
-        rawRow: r
-      });
-    }
-
-    if (fresh.length > 0) commitNotifs([...fresh, ...notifsRef.current]);
-  }, [rows, buyerId, effectiveMonth, primaryMonth, currentMonthKey, screenMode, legFilter, effectiveServerQuery, commitNotifs]);
-
   /* ---------------- derived list ---------------- */
 
   const sourceRows = Array.isArray(searchMatches) ? searchMatches : rows;
 
-  // PV / amount / flags are computed once per row here (not again inside sort or render)
   const decorated = useMemo(
     () =>
       sourceRows.map((row) => ({
@@ -1490,7 +1704,6 @@ export default function ReportsTab({
               onClick={() => setScreenMode(t.id)}
             >
               {screenMode === t.id && (
-                /* key changes with the tab, so the bounce replays every time */
                 <span key={`cnt-${t.id}`} className="rp-seg-count" aria-hidden="true">
                   {formatNumber(t.count)}
                 </span>
@@ -1539,9 +1752,9 @@ export default function ReportsTab({
         <button
           type="button"
           className={`rp-bell${unreadCount > 0 ? ' has-unread' : ''}`}
-          onClick={() => setNotifOpen(true)}
-          aria-label={unreadCount > 0 ? `${unreadCount} new purchase alerts` : 'Purchase alerts'}
-          title="Purchase alerts"
+          onClick={openNotifCenter}
+          aria-label={unreadCount > 0 ? `${unreadCount} new group alerts` : 'Group alerts'}
+          title="Group alerts"
         >
           <Bell size={18} />
           {unreadCount > 0 && <span className="rp-bell-badge">{badgeText}</span>}
@@ -1687,6 +1900,9 @@ export default function ReportsTab({
       <NotificationCenter
         open={notifOpen}
         items={savedNotifs}
+        checkingLive={checkingLive}
+        liveCheckBanner={liveCheckBanner}
+        onCheckLive={triggerLiveAlertCheck}
         onClose={closeNotif}
         onOpenMember={onOpenMember}
         onMarkAllRead={markAllRead}

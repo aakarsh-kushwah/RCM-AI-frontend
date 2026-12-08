@@ -71,15 +71,13 @@
   font-weight: 600;
 }
 
-/* ---------- Segmented tabs ----------
- * Labels only. The selected tab shows its count in a small bubble
- * that bounces in just above it.                                     */
+/* ---------- Segmented tabs ---------- */
 .rp-seg {
   position: relative;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   padding: 4px;
-  margin: 30px 0 12px;          /* top room for the count bubble */
+  margin: 30px 0 12px;
   border-radius: 16px;
   background: #f1eee4;
   border: 1px solid var(--rp-line);
@@ -550,7 +548,6 @@
 }
 
 .rp-row {
-  /* skip layout/paint work for rows that are off-screen: keeps long lists smooth */
   content-visibility: auto;
   contain-intrinsic-size: auto 72px;
   position: relative;
@@ -574,8 +571,6 @@
   content-visibility: visible;
   overflow: hidden;
 }
-
-/* Rank #1: Royal Obsidian & Champagne Gold Champion Card */
 .rp-row.podium-1 {
   border: 1.5px solid #d4af6a;
   background: linear-gradient(135deg, #17130d 0%, #2c2317 55%, #16120c 100%);
@@ -588,27 +583,16 @@
 .rp-row.podium-1:active {
   background: linear-gradient(135deg, #1f1911 0%, #352a1b 100%);
 }
-.rp-row.podium-1 .rp-nm-text {
-  color: #fffaf0;
-}
-.rp-row.podium-1 .rp-meta {
-  color: rgba(233, 212, 154, 0.78);
-}
-.rp-row.podium-1 .rp-main .pv {
-  color: #34d399;
-}
-.rp-row.podium-1 .rp-main .pv small {
-  color: rgba(167, 243, 208, 0.82);
-}
-.rp-row.podium-1 .rp-main .amt {
-  color: rgba(255, 255, 255, 0.78);
-}
+.rp-row.podium-1 .rp-nm-text { color: #fffaf0; }
+.rp-row.podium-1 .rp-meta { color: rgba(233, 212, 154, 0.78); }
+.rp-row.podium-1 .rp-main .pv { color: #34d399; }
+.rp-row.podium-1 .rp-main .pv small { color: rgba(167, 243, 208, 0.85); }
+.rp-row.podium-1 .rp-main .amt { color: rgba(255, 255, 255, 0.78); }
 .rp-row.podium-1 .rp-flag-cloth::before {
   border-left-color: rgba(244, 228, 184, 0.78);
   border-right-color: rgba(244, 228, 184, 0.78);
 }
 
-/* Rank #2: Platinum Silver Podium Card */
 .rp-row.podium-2 {
   border: 1.5px solid #c3cad6;
   border-left: 4px solid #8c96a8;
@@ -616,7 +600,6 @@
   box-shadow: 0 10px 22px -18px rgba(30, 41, 59, 0.45);
 }
 
-/* Rank #3: Warm Copper-Bronze Podium Card */
 .rp-row.podium-3 {
   border: 1.5px solid #deb692;
   border-left: 4px solid #b87743;
@@ -624,16 +607,13 @@
   box-shadow: 0 10px 22px -18px rgba(146, 64, 14, 0.35);
 }
 
-/* Ranks #4 - #10: Champagne Gold Top 10 Club Cards */
 .rp-row.is-top10-club {
   border: 1.25px solid #e2c98a;
   border-left: 3.5px solid var(--rp-gold);
   background: linear-gradient(135deg, #ffffff 0%, #fbf5e4 100%);
   box-shadow: 0 8px 18px -16px rgba(184, 144, 58, 0.55);
 }
-.rp-row.is-top10-club:hover {
-  border-color: var(--rp-gold);
-}
+.rp-row.is-top10-club:hover { border-color: var(--rp-gold); }
 
 /* ---------- Rank Badges ---------- */
 .rp-rank {
@@ -662,10 +642,7 @@
   color: #2b1e00;
   font-weight: 900;
 }
-.rp-crown {
-  margin-bottom: 1px;
-  color: #4a3200;
-}
+.rp-crown { margin-bottom: 1px; color: #4a3200; }
 .rp-rank.top-1 {
   background: linear-gradient(135deg, #fff0be 0%, #e5be62 55%, #c79834 100%);
   box-shadow: 0 4px 10px -3px rgba(212, 175, 106, 0.75);
@@ -695,7 +672,7 @@
   font-weight: 900;
 }
 
-/* ---------- Leg flag (replaces the initials circle in All legs) ---------- */
+/* ---------- Leg flag (All legs view only) ---------- */
 .rp-flag {
   position: relative;
   flex: none;
@@ -705,7 +682,6 @@
   filter: drop-shadow(0 5px 6px rgba(21, 18, 14, 0.3));
 }
 .rp-flag.empty { filter: none; }
-/* gold rod */
 .rp-flag:not(.empty)::before {
   content: '';
   position: absolute;
@@ -769,10 +745,7 @@
   background-clip: text;
   color: transparent;
 }
-/* terminated members: muted red flag */
 .tone-term .rp-flag-cloth { background: linear-gradient(180deg, #7a1d2b, #3d0c14); }
-
-/* wind: while the page scrolls, flags flutter faster and wider */
 .rp-root.windy .rp-flag-cloth { animation-name: rp-wind; animation-duration: 0.5s; }
 .rp-root.windy .rp-flag-cloth::after { animation-duration: 0.5s; }
 
@@ -803,6 +776,7 @@
   letter-spacing: 0.02em;
 }
 .rp-avatar.sm { width: 40px; height: 40px; font-size: 14px; }
+.tone-joining .rp-avatar { background: linear-gradient(135deg, #f8f0d6, #e9d49a); color: #5c430d; }
 .tone-new .rp-avatar { background: linear-gradient(135deg, #d4f0e2, #a6dcc0); color: var(--rp-new); }
 .tone-repeat .rp-avatar { background: linear-gradient(135deg, #fbe7bd, #f0cf8c); color: var(--rp-rep); }
 .tone-term .rp-avatar { background: var(--rp-term-bg); color: var(--rp-term); }
@@ -1087,7 +1061,7 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px;
   border-bottom: 1px solid var(--rp-line);
   background: rgba(251, 249, 243, 0.94);
@@ -1098,12 +1072,40 @@
 .rp-nc-title h4 {
   margin: 0;
   font-family: var(--rp-fd);
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 600;
   line-height: 1.2;
 }
-.rp-nc-title p { margin: 2px 0 0; font-size: 12px; font-weight: 600; color: var(--rp-mu); }
-.rp-nc-actions { display: flex; gap: 8px; }
+.rp-nc-title p { margin: 2px 0 0; font-size: 11.5px; font-weight: 600; color: var(--rp-mu); }
+.rp-nc-actions { display: flex; align-items: center; gap: 6px; }
+
+.rp-live-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 12px;
+  border: 1px solid var(--rp-ink);
+  background: linear-gradient(135deg, var(--rp-ink), var(--rp-ink-2));
+  color: var(--rp-gold-2);
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.rp-live-btn:disabled { opacity: 0.65; cursor: default; }
+.rp-live-btn .is-spinning { animation: rp-spin 0.8s linear infinite; }
+
+.rp-live-banner {
+  flex: none;
+  padding: 8px 16px;
+  background: var(--rp-new-bg);
+  color: var(--rp-new);
+  border-bottom: 1px solid #bfe6d0;
+  font-size: 12px;
+  font-weight: 800;
+}
 
 .rp-nc-confirm {
   flex: none;
@@ -1155,6 +1157,11 @@
 }
 .rp-chip.on { background: var(--rp-ink); border-color: var(--rp-ink); color: var(--rp-gold-2); }
 .rp-chip.on small { background: rgba(233, 212, 154, 0.2); color: var(--rp-gold-2); }
+.rp-chip.c-joining.on {
+  background: linear-gradient(135deg, #1b160f, #382c18);
+  border-color: var(--rp-gold);
+  color: #f7e7b4;
+}
 
 .rp-nc-scroll {
   flex: 1;
@@ -1177,12 +1184,13 @@
 }
 .rp-nc-item {
   content-visibility: auto;
-  contain-intrinsic-size: auto 72px;
+  contain-intrinsic-size: auto 76px;
   position: relative;
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 11px 16px;
+  border-bottom: 1px solid var(--rp-line-2);
   cursor: pointer;
   transition: background 0.15s;
 }
@@ -1201,6 +1209,7 @@
   padding: 2px;
   background: conic-gradient(var(--rp-upd), #7da0ff, var(--rp-upd));
 }
+.tag-joining .rp-ring { background: conic-gradient(#15120e, #d4af6a, #0f7b4f, #15120e); }
 .tag-new .rp-ring { background: conic-gradient(#0f7b4f, #6fd3a1, #0f7b4f); }
 .tag-repeat .rp-ring { background: conic-gradient(#d78a10, #f6d27a, #d78a10); }
 .rp-ring .rp-avatar { border: 2px solid var(--rp-bg); }
@@ -1217,10 +1226,11 @@
   background: var(--rp-upd);
   border: 2px solid var(--rp-bg);
 }
+.tag-joining .rp-ring-ic { background: var(--rp-ink); color: var(--rp-gold-2); }
 .tag-new .rp-ring-ic { background: var(--rp-new); }
 .tag-repeat .rp-ring-ic { background: #d78a10; }
 
-.rp-nc-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.rp-nc-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .rp-nc-line {
   font-size: 13.5px;
   line-height: 1.35;
@@ -1231,6 +1241,39 @@
   overflow: hidden;
 }
 .rp-nc-line b { font-weight: 800; }
+
+/* Sponsor & Tree Placement Box for New Joinings */
+.rp-nc-join-box {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 8px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.86);
+  border: 1px solid #e2ca8a;
+  font-size: 11px;
+  color: var(--rp-ink-2);
+}
+.rp-nc-join-box > span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rp-nc-join-box svg { flex: none; color: #7a5a14; }
+.rp-nc-join-box em { font-style: normal; font-weight: 700; color: var(--rp-mu); }
+.rp-nc-join-box b { font-weight: 800; color: var(--rp-ink); overflow: hidden; text-overflow: ellipsis; }
+.rp-nc-join-box .lvl { font-style: normal; font-weight: 800; color: var(--rp-new); }
+
+.rp-nc-delta {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--rp-rep);
+}
+
 .rp-nc-sub {
   display: flex;
   flex-wrap: wrap;
@@ -1248,12 +1291,30 @@
   font-weight: 800;
   font-size: 10.5px;
 }
+.rp-nc-sub .jdate {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--rp-gold-soft);
+  color: #7a5a14;
+  font-weight: 800;
+  font-size: 10.5px;
+}
 .rp-nc-sub .dist { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rp-nc-sub .when { display: inline-flex; align-items: center; gap: 4px; color: var(--rp-new); font-weight: 800; }
 
 .rp-nc-amt { flex: none; text-align: right; display: flex; flex-direction: column; gap: 2px; font-variant-numeric: tabular-nums; }
 .rp-nc-amt b { font-size: 13px; font-weight: 800; color: var(--rp-tx); white-space: nowrap; }
+.rp-nc-amt b.pv-green { color: var(--rp-new); }
 .rp-nc-amt small { font-size: 11px; font-weight: 700; color: var(--rp-mu); }
+.rp-join-pill {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--rp-ink);
+  color: var(--rp-gold-2);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
 .rp-dot {
   position: absolute;
   top: 50%;
@@ -1324,4 +1385,5 @@
   .rp-badge.top10 { font-size: 8.5px; padding: 1.5px 5px; }
   .rp-row { gap: 8px; padding: 10px; }
   .rp-meta .dist { max-width: 90px; }
+  .rp-live-btn span { display: none; }
 }

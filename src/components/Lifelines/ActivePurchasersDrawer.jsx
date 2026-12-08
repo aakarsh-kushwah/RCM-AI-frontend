@@ -10,6 +10,16 @@ const toNum = (v) => {
   return Number.isFinite(n) ? n : 0;
 };
 
+const normalizeKey = (val) => {
+  const digits = String(val || '').replace(/\D/g, '');
+  return /^\d{6}$/.test(digits) ? digits : '';
+};
+
+const getCurrentMonthKey = () => {
+  const now = new Date();
+  return `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
+};
+
 const getPurchaserPv = (p) =>
   toNum(p?.self_pv ?? p?.current_month_pv ?? p?.pv ?? p?.month_pv ?? 0);
 
@@ -41,14 +51,14 @@ const getLegPurchasers = (payload, allPurchasers, rawLeg) => {
     }
   }
   return allPurchasers.filter(
-    (p) => normalizeLegCode(p.root_leg || p.leg_type) === targetCode
+    (p) => normalizeLegCode(p.root_leg || p.leg_type || p.leg_letter) === targetCode
   );
 };
 
 const PurchaserRow = memo(function PurchaserRow({ p, Avatar, colors, formatNumber }) {
   const wa = toWhatsappNumber(p.mobile_no);
   const dial = String(p.mobile_no || '').replace(/\D/g, '');
-  const legLabel = p.leg_type || p.root_leg || '—';
+  const legLabel = p.leg_type || p.root_leg || p.leg_letter || '—';
   const pvVal = getPurchaserPv(p);
   const amtVal = getPurchaserAmt(p);
 
@@ -81,7 +91,7 @@ const PurchaserRow = memo(function PurchaserRow({ p, Avatar, colors, formatNumbe
           <div style={{ fontSize: 12, fontWeight: 800, color: colors.green, marginTop: 2 }}>
             Self {formatNumber(pvVal)} PV
             <span style={{ color: colors.mu, fontWeight: 600, marginLeft: 6 }}>
-              • ₹ {formatNumber(amtVal)}
+              - ₹ {formatNumber(amtVal)}
             </span>
           </div>
         </div>
@@ -117,7 +127,7 @@ export default function ActivePurchasersDrawer({
   onLegChange,
   loading,
   payload,
-  activeCount = 0,
+  directLegs = [],
   isViewingPastMonth = false,
   monthKey,
   selectedYear,
@@ -134,6 +144,7 @@ export default function ActivePurchasersDrawer({
   const [searchQuery, setSearchQuery] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_RENDER_CHUNK);
   const lastRefreshClickRef = useRef(0);
+  const currentMonthKey = useMemo(() => getCurrentMonthKey(), []);
 
   useEffect(() => {
     if (!open) {
@@ -154,26 +165,104 @@ export default function ActivePurchasersDrawer({
     onRefresh(true);
   }, [loading, onRefresh]);
 
-  const allPurchasers = useMemo(
-    () => (Array.isArray(payload?.data) ? payload.data.filter(hasPurchase) : []),
-    [payload]
+  const requestedKey = normalizeKey(monthKey);
+  const payloadKey = normalizeKey(payload?.selectedMonthKey);
+  const isStaleMonthPayload = Boolean(requestedKey && payloadKey && requestedKey !== payloadKey && loading);
+
+  const effectiveMonthKey = !isStaleMonthPayload ? (payloadKey || requestedKey || currentMonthKey) : requestedKey;
+  const isHistoryMonth = Boolean(effectiveMonthKey && effectiveMonthKey < currentMonthKey);
+
+  const effectiveMonthLabel = useMemo(() => {
+    if (!isStaleMonthPayload && payload?.selectedMonthLabel) {
+      return payload.selectedMonthLabel;
+    }
+    if (effectiveMonthKey && typeof formatMonthKeyLabel === 'function') {
+      return formatMonthKeyLabel(effectiveMonthKey);
+    }
+    return effectiveMonthKey || 'Current Month';
+  }, [isStaleMonthPayload, payload, effectiveMonthKey, formatMonthKeyLabel]);
+
+  const isPastMonthEffective = Boolean(
+    isHistoryMonth ||
+      (!isStaleMonthPayload &&
+        (payload?.isViewingPastMonth !== undefined ? payload.isViewingPastMonth : isViewingPastMonth))
   );
 
-  const activeLegCode = leg === 'all' ? 'all' : normalizeLegCode(leg);
+  const handleQuickMonthSelect = useCallback(
+    (ymKey) => {
+      const clean = normalizeKey(ymKey);
+      if (!clean) return;
+      const yr = Number(clean.slice(0, 4));
+      const mo = Number(clean.slice(4, 6));
+      if (typeof setSelectedYear === 'function' && yr > 2000) {
+        setSelectedYear(yr);
+      }
+      if (typeof setSelectedMonth === 'function' && mo >= 1 && mo <= 12) {
+        setSelectedMonth(mo);
+      }
+    },
+    [setSelectedYear, setSelectedMonth]
+  );
+
+  const availableMonthTabs = useMemo(() => {
+    const rawKeys = Array.isArray(payload?.availableMonthKeys) ? payload.availableMonthKeys : [];
+    const merged = [...new Set([currentMonthKey, '202611', ...rawKeys.map(normalizeKey).filter(Boolean)])];
+    return merged.sort((a, b) => b.localeCompare(a)).slice(0, 4);
+  }, [payload, currentMonthKey]);
+
+  const allPurchasers = useMemo(() => {
+    if (isStaleMonthPayload) return [];
+    return Array.isArray(payload?.data) ? payload.data.filter(hasPurchase) : [];
+  }, [payload, isStaleMonthPayload]);
+
+  // ReportsTab ke same leg data source (directLegs first, then payload.rootLegs / payload.byLeg)
+  const userLegs = useMemo(() => {
+    if (isStaleMonthPayload) return [];
+    const rawLegs =
+      Array.isArray(directLegs) && directLegs.length > 0
+        ? directLegs
+        : Array.isArray(payload?.rootLegs) && payload.rootLegs.length > 0
+          ? payload.rootLegs
+          : Object.keys(payload?.byLeg || {}).map((k) => ({ leg: k }));
+
+    return rawLegs
+      .map((rl, idx) => {
+        const code = normalizeLegCode(rl.leg || rl.code || String.fromCharCode(65 + idx));
+        if (!code) return null;
+        const legItems = getLegPurchasers(payload, allPurchasers, code);
+        const legAmt =
+          toNum(rl.total_leg_repurchase_amt ?? rl.repurchase_amt ?? rl.amt ?? 0) ||
+          legItems.reduce((sum, item) => sum + getPurchaserAmt(item), 0);
+        const legActiveCount =
+          toNum(rl.active_purchasers ?? rl.active_members ?? rl.count ?? 0) || legItems.length;
+        return {
+          ...rl,
+          code,
+          legAmt,
+          legActiveCount
+        };
+      })
+      .filter(Boolean);
+  }, [directLegs, payload, allPurchasers, isStaleMonthPayload]);
+
+  const activeLegCode = useMemo(() => {
+    const norm = normalizeLegCode(leg);
+    if (norm && norm !== 'ALL' && userLegs.some((u) => u.code === norm)) {
+      return norm;
+    }
+    return userLegs[0]?.code || '';
+  }, [leg, userLegs]);
+
+  useEffect(() => {
+    if (!open || !activeLegCode || typeof onLegChange !== 'function') return;
+    if (normalizeLegCode(leg) !== activeLegCode) {
+      onLegChange(activeLegCode);
+    }
+  }, [open, leg, activeLegCode, onLegChange]);
 
   const filteredPurchasers = useMemo(() => {
-    if (!open) return [];
-    let base = [];
-
-    if (activeLegCode === 'all') {
-      base = allPurchasers;
-    } else if (activeLegCode === 'SELF') {
-      base = payload?.selfPurchaser && hasPurchase(payload.selfPurchaser)
-        ? [payload.selfPurchaser]
-        : allPurchasers.filter((p) => normalizeLegCode(p.root_leg || p.leg_type) === 'SELF');
-    } else {
-      base = getLegPurchasers(payload, allPurchasers, activeLegCode);
-    }
+    if (!open || isStaleMonthPayload || !activeLegCode) return [];
+    const base = getLegPurchasers(payload, allPurchasers, activeLegCode);
 
     const q = searchQuery.trim().toLowerCase();
     const searched = !q
@@ -189,7 +278,7 @@ export default function ActivePurchasersDrawer({
       if (pvDiff !== 0) return pvDiff;
       return getPurchaserAmt(b) - getPurchaserAmt(a);
     });
-  }, [open, payload, allPurchasers, activeLegCode, searchQuery]);
+  }, [open, isStaleMonthPayload, activeLegCode, payload, allPurchasers, searchQuery]);
 
   const visiblePurchasers = useMemo(
     () => filteredPurchasers.slice(0, visibleLimit),
@@ -209,9 +298,6 @@ export default function ActivePurchasersDrawer({
 
   if (!open) return null;
 
-  const totalAllCount = allPurchasers.length > 0
-    ? allPurchasers.length
-    : Number(payload?.totalActivePurchasers ?? activeCount ?? 0);
   const remainingCount = Math.max(0, filteredPurchasers.length - visiblePurchasers.length);
 
   return (
@@ -220,10 +306,10 @@ export default function ActivePurchasersDrawer({
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 12 }}>
           <div>
             <div style={{ fontSize: 17, fontWeight: 800 }}>
-              Active Purchasers ({formatNumber(filteredPurchasers.length)})
+              {activeLegCode ? `Leg ${activeLegCode} Active Purchasers` : 'Active Purchasers'} ({formatNumber(filteredPurchasers.length)})
             </div>
             <div style={{ fontSize: 12, color: colors.mu, marginTop: 2 }}>
-              {isViewingPastMonth ? `History: ${formatMonthKeyLabel(monthKey)}` : `Current Month: ${formatMonthKeyLabel(monthKey)}`}
+              {isPastMonthEffective ? `History: ${effectiveMonthLabel}` : `Current Month: ${effectiveMonthLabel}`}
             </div>
           </div>
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
@@ -245,54 +331,85 @@ export default function ActivePurchasersDrawer({
           </div>
         </div>
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
-          <div className="ll-legpills" style={{ flex: '1 1 200px' }}>
-            <button
-              type="button"
-              className={`ll-legpill${activeLegCode === 'all' ? ' on' : ''}`}
-              style={{ height: 34, padding: '0 12px', fontSize: 12.5 }}
-              onClick={() => onLegChange('all')}
-            >
-              <span>All</span>
-              <span className="cnt">{formatNumber(totalAllCount)}</span>
-            </button>
-            {(payload?.rootLegs || []).map((rl) => {
-              const code = normalizeLegCode(rl.leg);
-              const legList = getLegPurchasers(payload, allPurchasers, code);
-              const pillCount = legList.length > 0 ? legList.length : Number(rl.active_purchasers || 0);
+        {/* User's Legs Data (Same source as ReportsTab) */}
+        {userLegs.length > 0 && (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: `repeat(${Math.min(userLegs.length, 3)}, minmax(0, 1fr))`,
+              gap: 8,
+              marginBottom: 10
+            }}
+          >
+            {userLegs.map((lg) => {
+              const isSelected = activeLegCode === lg.code;
               return (
                 <button
-                  key={rl.leg}
+                  key={lg.code}
                   type="button"
-                  className={`ll-legpill${activeLegCode === code ? ' on' : ''}`}
-                  style={{ height: 34, padding: '0 12px', fontSize: 12.5 }}
-                  onClick={() => onLegChange(code)}
+                  onClick={() => onLegChange(lg.code)}
+                  style={{
+                    textAlign: 'left',
+                    padding: '8px 10px',
+                    borderRadius: 10,
+                    border: `1px solid ${isSelected ? colors.green : 'rgba(148,163,184,0.28)'}`,
+                    background: isSelected ? 'rgba(16,185,129,0.10)' : 'transparent',
+                    cursor: 'pointer'
+                  }}
                 >
-                  <span>Leg {code}</span>
-                  <span className="cnt">{formatNumber(pillCount)}</span>
+                  <div style={{ fontSize: 11.5, fontWeight: 800 }}>
+                    Leg {lg.code} • {formatNumber(lg.legActiveCount)} Active
+                  </div>
+                  <div style={{ fontSize: 11, color: colors.mu, fontWeight: 700, marginTop: 2 }}>
+                    ₹ {formatNumber(lg.legAmt)}
+                  </div>
                 </button>
               );
             })}
-            {payload?.selfPurchased && (
+          </div>
+        )}
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+          <div className="ll-legpills" style={{ flex: '1 1 200px' }}>
+            {userLegs.map((lg) => (
               <button
+                key={lg.code}
                 type="button"
-                className={`ll-legpill${activeLegCode === 'SELF' ? ' on' : ''}`}
+                className={`ll-legpill${activeLegCode === lg.code ? ' on' : ''}`}
                 style={{ height: 34, padding: '0 12px', fontSize: 12.5 }}
-                onClick={() => onLegChange('SELF')}
+                onClick={() => onLegChange(lg.code)}
               >
-                <span>Self</span>
-                <span className="cnt">1</span>
+                <span>Leg {lg.code}</span>
+                <span className="cnt">{formatNumber(lg.legActiveCount)}</span>
               </button>
+            ))}
+          </div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+            {availableMonthTabs.map((ym) => {
+              const labelText = typeof formatMonthKeyLabel === 'function' ? formatMonthKeyLabel(ym) : ym;
+              return (
+                <button
+                  key={ym}
+                  type="button"
+                  className={`ll-legpill${effectiveMonthKey === ym ? ' on' : ''}`}
+                  style={{ height: 30, padding: '0 10px', fontSize: 11.5 }}
+                  onClick={() => handleQuickMonthSelect(ym)}
+                >
+                  {labelText}
+                </button>
+              );
+            })}
+            {typeof MonthYearPicker === 'function' && (
+              <MonthYearPicker
+                selectedYear={selectedYear}
+                setSelectedYear={setSelectedYear}
+                selectedMonth={selectedMonth}
+                setSelectedMonth={setSelectedMonth}
+                years={years}
+                compact
+              />
             )}
           </div>
-          <MonthYearPicker
-            selectedYear={selectedYear}
-            setSelectedYear={setSelectedYear}
-            selectedMonth={selectedMonth}
-            setSelectedMonth={setSelectedMonth}
-            years={years}
-            compact
-          />
         </div>
 
         <div className="ll-bsearchwrap" style={{ marginBottom: 10 }}>
@@ -307,7 +424,7 @@ export default function ActivePurchasersDrawer({
           />
         </div>
 
-        {loading && visiblePurchasers.length === 0 ? (
+        {(loading || isStaleMonthPayload) && visiblePurchasers.length === 0 ? (
           <div className="ll-empty">
             <div
               className="spin"
@@ -320,7 +437,7 @@ export default function ActivePurchasersDrawer({
                 borderRadius: '50%'
               }}
             />
-            <div style={{ marginTop: 10 }}>Loading purchasers...</div>
+            <div style={{ marginTop: 10 }}>Loading purchasers for {effectiveMonthLabel}...</div>
           </div>
         ) : visiblePurchasers.length > 0 ? (
           <div className="ll-plist" onScroll={handleListScroll}>
@@ -348,9 +465,9 @@ export default function ActivePurchasersDrawer({
           </div>
         ) : (
           <div className="ll-empty">
-            {isViewingPastMonth && payload?.hasSnapshotData === false
-              ? `No closed-month snapshot saved for ${formatMonthKeyLabel(monthKey)}.`
-              : `No active purchasers found for this selection in ${formatMonthKeyLabel(monthKey)}.`}
+            {isPastMonthEffective && payload?.hasSnapshotData === false
+              ? `No closed-month snapshot saved for ${effectiveMonthLabel}.`
+              : `No active purchasers found for ${activeLegCode ? `Leg ${activeLegCode}` : 'this leg'} in ${effectiveMonthLabel}.`}
           </div>
         )}
       </div>
