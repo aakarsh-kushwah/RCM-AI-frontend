@@ -26,10 +26,9 @@ import { useNavigate, useLocation, Link } from 'react-router-dom';
 import {
     ChevronRight, Zap, Star, TrendingUp, LogOut, ArrowUpRight, Sparkles, Bell, BellOff, X,
     Film, Download, Package, Youtube, Video, Check, Crown, Award, Trophy, Share2, Smartphone,
-    Sun, Moon,
+    TreePine,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { useTheme } from '../../context/ThemeContext';
 import usePushNotification from '../../hooks/usePushNotification';
 import useInstallPrompt from '../../hooks/useInstallPrompt';
 import { playInstallAbsorb } from '../../utils/installFx';
@@ -49,10 +48,12 @@ const SHARE_TEXT =
 const PAGE_BG = '#f4f5fc';
 const NAV_BG = '#f4f5fc';
 
-const NAV_ITEMS = [{ path: '/chat', label: 'Assistant', icon: Zap }];
+const NAV_ITEMS = [
+    { path: '/lifelines', label: 'Lifelines', icon: TreePine, featured: true },
+    { path: '/chat', label: 'Assistant', icon: Zap },
+];
 
 const MODULES = [
-    { path: '/lifelines', title: 'Lifelines', alt: 'लाइफ लाइन', sub: 'Sync and explore your network tree with live stats', cta: 'Open Lifelines', icon: TrendingUp, tone: 'violet', badge: 'Tree' },
     { path: '/shorts', title: 'Shorts', sub: '60s micro-learning and sales hacks', cta: 'Explore Feed', icon: Film, tone: 'rose' },
     { path: '/leaders-videos', title: 'Leader Academy', sub: 'Training from top direct-selling leaders', cta: 'Watch Classes', icon: Star, tone: 'teal', badge: 'Academy' },
     { path: '/products-videos', title: 'Product Catalog', sub: 'Browse items with visual guides and demos', cta: 'Browse Products', icon: Package, tone: 'orange', badge: 'Catalog' },
@@ -89,6 +90,43 @@ const getGreeting = () => {
     if (h < 12) return 'Good morning';
     if (h < 17) return 'Good afternoon';
     return 'Good evening';
+};
+
+/** "LEELADHAR  kushwah" -> "Leeladhar Kushwah" */
+const toProperName = (v) =>
+    String(v || '')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+        .join(' ');
+
+/**
+ * Photo linked to the user's email (Gravatar, SHA-256).
+ * d=404 makes the image fail when there is no photo, so the Avatar falls back to the letter.
+ */
+const useEmailPhoto = (email) => {
+    const [url, setUrl] = useState('');
+    useEffect(() => {
+        const clean = String(email || '').trim().toLowerCase();
+        if (!clean || typeof window === 'undefined' || !window.crypto?.subtle || typeof TextEncoder === 'undefined') {
+            setUrl('');
+            return undefined;
+        }
+        let off = false;
+        window.crypto.subtle
+            .digest('SHA-256', new TextEncoder().encode(clean))
+            .then((buf) => {
+                if (off) return;
+                const hex = Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+                setUrl(`https://gravatar.com/avatar/${hex}?s=240&d=404`);
+            })
+            .catch(() => {});
+        return () => {
+            off = true;
+        };
+    }, [email]);
+    return url;
 };
 
 const prefersReducedMotion = () =>
@@ -145,6 +183,9 @@ const useDocumentChrome = () => {
 
         html.style.background = PAGE_BG;
         html.style.colorScheme = 'light';
+        // Dark mode is removed: clear any dark class a saved theme may have left behind.
+        html.classList.remove('dark');
+        body.classList.remove('dark');
         body.style.background = PAGE_BG;
         body.style.margin = '0';
         if (root) {
@@ -211,20 +252,28 @@ const useSpotlight = () => {
 /* Small memoised pieces                                               */
 /* ------------------------------------------------------------------ */
 
-const Avatar = memo(({ src, initial, className = '' }) => {
-    const [failed, setFailed] = useState(false);
-    useEffect(() => setFailed(false), [src]);
+/**
+ * Tries each photo in `srcs` in order (account photo, then email photo).
+ * If none loads, shows the first letter of the name.
+ */
+const Avatar = memo(({ srcs, initial, className = '' }) => {
+    const list = srcs || [];
+    const listKey = list.join('|');
+    const [idx, setIdx] = useState(0);
+    useEffect(() => setIdx(0), [listKey]);
 
-    if (src && !failed) {
+    const src = list[idx];
+    if (src) {
         return (
             <img
+                key={src}
                 src={src}
                 alt=""
                 className={`tdud-avatar tdud-avatar--img ${className}`}
                 loading="lazy"
                 decoding="async"
                 referrerPolicy="no-referrer"
-                onError={() => setFailed(true)}
+                onError={() => setIdx((i) => i + 1)}
             />
         );
     }
@@ -253,23 +302,6 @@ const BellButton = memo(({ supported, permission, enabled, loading, onToggle }) 
             <Icon size={20} strokeWidth={1.8} />
             {state === 'on' && <i className="tdud-dot" aria-hidden="true" />}
             {state === 'loading' && <span className="tdud-spin" aria-hidden="true" />}
-        </button>
-    );
-});
-
-const ThemeToggleRow = memo(({ theme, onToggle }) => {
-    const isDark = theme === 'dark';
-    const Icon = isDark ? Sun : Moon;
-
-    return (
-        <button
-            type="button"
-            className="tdud-share-row tdud-theme-row"
-            onClick={onToggle}
-            aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
-        >
-            <Icon size={17} strokeWidth={2} />
-            <span>{isDark ? 'Light mode' : 'Dark mode'}</span>
         </button>
     );
 });
@@ -321,7 +353,7 @@ const SignOutConfirm = memo(({ onCancel, onConfirm }) => (
     </div>
 ));
 
-const Hero = memo(({ greeting, firstName, initial, image, role, premium, pins }) => (
+const Hero = memo(({ greeting, displayName, initial, photos, role, premium, pins }) => (
     <section className="tdud-hero" data-reveal style={{ '--i': 0 }} aria-label="Welcome">
         <svg className="tdud-hero-art" viewBox="0 0 260 200" aria-hidden="true">
             <g className="tdud-art-links">
@@ -349,17 +381,19 @@ const Hero = memo(({ greeting, firstName, initial, image, role, premium, pins })
             </g>
         </svg>
 
+        {/* Partner / Premium Partner: top-right corner */}
+        <span className={`tdud-tier tdud-tier--corner ${premium ? 'is-premium' : ''}`}>
+            {premium && <Crown size={14} strokeWidth={2.2} />}
+            {role}
+        </span>
+
         <div className="tdud-hero-main">
             <span className="tdud-hero-avatar">
-                <Avatar src={image} initial={initial} />
+                <Avatar srcs={photos} initial={initial} />
             </span>
             <div className="tdud-hero-text">
-                <p className="tdud-hello">{greeting}</p>
-                <p className="tdud-name">{firstName}</p>
-                <span className={`tdud-tier ${premium ? 'is-premium' : ''}`}>
-                    {premium && <Crown size={14} strokeWidth={2.2} />}
-                    {role}
-                </span>
+                <p className="tdud-hello">{greeting},</p>
+                <p className="tdud-name" title={displayName}>{displayName}</p>
             </div>
         </div>
 
@@ -377,6 +411,31 @@ const Hero = memo(({ greeting, firstName, initial, image, role, premium, pins })
             </dl>
         )}
     </section>
+));
+
+/* Lifelines: the most used feature, shown right under the welcome card */
+const LifelinesCard = memo(() => (
+    <Link
+        to="/lifelines"
+        className="tdud-life"
+        data-spot
+        data-reveal
+        style={{ '--i': 1 }}
+        aria-label="Open Lifelines: your group tree and live PV"
+    >
+        <span className="tdud-life-tile"><TreePine size={26} strokeWidth={1.8} /></span>
+        <span className="tdud-life-copy">
+            <span className="tdud-life-kicker"><i className="tdud-live-dot" /> Live group data</span>
+            <span className="tdud-life-title">
+                Lifelines <em>लाइफ लाइन</em>
+            </span>
+            <span className="tdud-life-sub">Your group tree, total PV, legs and active buyers in one place.</span>
+        </span>
+        <span className="tdud-life-cta">
+            <span>Open Lifelines</span>
+            <ArrowUpRight size={17} strokeWidth={2.2} />
+        </span>
+    </Link>
 ));
 
 const InstallSteps = memo(({ index }) => (
@@ -507,7 +566,7 @@ const InstallCard = memo(({ status, installed, canInstall, isIOS, onInstall, tar
                 ref={cardRef}
                 className={`tdud-install is-${mode}`}
                 data-reveal
-                style={{ '--i': 1 }}
+                style={{ '--i': 2 }}
                 aria-label="Install app"
                 aria-busy={mode === 'installing' || mode === 'prompting'}
             >
@@ -704,7 +763,6 @@ const UserDashboard = () => {
     const navigate = useNavigate();
     const location = useLocation();
     const { user, logout } = useAuth();
-    const { theme, toggleTheme } = useTheme();
     const { supported, permission, enabled, loading, enable, disable } = usePushNotification();
     const { status, canInstall, installed, standalone, isIOS, promptInstall } = useInstallPrompt();
 
@@ -726,10 +784,26 @@ const UserDashboard = () => {
 
     const isPremium = user?.status === 'premium';
     const greeting = useMemo(getGreeting, []);
-    const firstName = useMemo(() => (user?.fullName || 'Partner').trim().split(/\s+/)[0], [user?.fullName]);
+    const displayName = useMemo(() => toProperName(user?.fullName) || 'Partner', [user?.fullName]);
+    const firstName = useMemo(() => displayName.split(' ')[0], [displayName]);
     const initial = firstName.charAt(0).toUpperCase();
     const role = user?.role === 'ADMIN' ? 'Admin' : isPremium ? 'Premium Partner' : 'Partner';
-    const image = user?.user_image || '';
+    const emailPhoto = useEmailPhoto(user?.email);
+    // Account photo first (Google etc.), then the photo linked to the email, else the first letter.
+    const photos = useMemo(() => {
+        const list = [
+            user?.user_image,
+            user?.photoURL,
+            user?.photo_url,
+            user?.picture,
+            user?.avatar,
+            user?.profile_image,
+            emailPhoto,
+        ]
+            .map((v) => (typeof v === 'string' ? v.trim() : ''))
+            .filter(Boolean);
+        return Array.from(new Set(list));
+    }, [user?.user_image, user?.photoURL, user?.photo_url, user?.picture, user?.avatar, user?.profile_image, emailPhoto]);
     const appInstalledInMenu = docked && installed;
     const showInstallCard = !appInstalledInMenu;
 
@@ -838,7 +912,7 @@ const UserDashboard = () => {
                 </div>
 
                 <div className="tdud-identity">
-                    <Avatar src={image} initial={initial} className="tdud-avatar--lg" />
+                    <Avatar srcs={photos} initial={initial} className="tdud-avatar--lg" />
                     <span className="tdud-identity-text">
                         <span className="tdud-identity-name">{firstName}</span>
                         <span className="tdud-identity-role">{role}</span>
@@ -853,11 +927,12 @@ const UserDashboard = () => {
                             <Link
                                 key={item.label}
                                 to={item.path}
-                                className={`tdud-nav-item ${active ? 'is-active' : ''}`}
+                                className={`tdud-nav-item ${active ? 'is-active' : ''} ${item.featured ? 'is-featured' : ''}`}
                                 aria-current={active ? 'page' : undefined}
                             >
                                 <Icon size={19} strokeWidth={1.8} />
                                 <span>{item.label}</span>
+                                {item.featured && <ChevronRight size={16} className="tdud-nav-go" />}
                             </Link>
                         );
                     })}
@@ -904,7 +979,7 @@ const UserDashboard = () => {
                                 aria-expanded={profileOpen}
                                 aria-haspopup="dialog"
                             >
-                                <Avatar src={image} initial={initial} />
+                                <Avatar srcs={photos} initial={initial} />
                             </button>
 
                             {freshDock && !profileOpen && <DockedTip onClose={dismissTip} />}
@@ -912,7 +987,7 @@ const UserDashboard = () => {
                             {profileOpen && (
                                 <div className="tdud-sheet" role="dialog" aria-label="Account">
                                     <div className="tdud-sheet-head">
-                                        <Avatar src={image} initial={initial} className="tdud-avatar--lg" />
+                                        <Avatar srcs={photos} initial={initial} className="tdud-avatar--lg" />
                                         <span className="tdud-sheet-who">
                                             <strong>{firstName}</strong>
                                             <em>{role}</em>
@@ -931,8 +1006,6 @@ const UserDashboard = () => {
                                     )}
 
                                     {appInstalledInMenu && <InstalledRow fresh={freshDock} standalone={standalone} />}
-
-                                    <ThemeToggleRow theme={theme} onToggle={toggleTheme} />
 
                                     <ShareButton variant="row" />
 
@@ -955,13 +1028,15 @@ const UserDashboard = () => {
 
                     <Hero
                         greeting={greeting}
-                        firstName={firstName}
+                        displayName={displayName}
                         initial={initial}
-                        image={image}
+                        photos={photos}
                         role={role}
                         premium={isPremium}
                         pins={pins}
                     />
+
+                    <LifelinesCard />
 
                     {showInstallCard && (
                         <InstallCard

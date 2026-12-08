@@ -141,6 +141,14 @@
     color: var(--indigo);
     background: linear-gradient(135deg, rgba(166, 128, 52, 0.13), rgba(201, 164, 92, 0.1));
 }
+.tdud-nav-item.is-featured {
+    color: var(--gold-soft);
+    background: linear-gradient(135deg, #232735, var(--obsidian));
+    box-shadow: 0 14px 26px -16px rgba(10, 11, 16, 0.8), inset 0 0 0 1px rgba(236, 217, 168, 0.3);
+}
+.tdud-nav-item.is-featured:hover { color: #f8eed3; background: linear-gradient(135deg, #2b3040, #0c0d13); }
+.tdud-nav-item.is-featured svg:first-child { color: var(--champagne); }
+.tdud-nav-go { margin-left: auto; opacity: 0.8; }
 .tdud-nav-item.is-active::before {
     content: '';
     position: absolute;
@@ -599,26 +607,30 @@
     border: 1px solid rgba(236, 217, 168, 0.16);
     pointer-events: none;
 }
-.tdud-hero-art { position: absolute; z-index: -1; right: 8px; bottom: 4px; width: min(56%, 300px); height: auto; opacity: 0.32; pointer-events: none; }
+.tdud-hero-art { position: absolute; z-index: -1; right: 18px; bottom: 6px; width: min(38%, 250px); height: auto; opacity: 0.26; pointer-events: none; }
 .tdud-art-links path { fill: none; stroke: var(--champagne); stroke-width: 1; }
 .tdud-art-nodes circle { fill: var(--obsidian); stroke: var(--gold-soft); stroke-width: 1.4; }
 .tdud-art-nodes .is-root { fill: var(--champagne); }
 
-.tdud-hero-main { display: flex; align-items: center; gap: 18px; min-width: 0; }
+.tdud-hero-main { display: flex; align-items: center; gap: 18px; min-width: 0; padding-right: clamp(0px, 14vw, 180px); }
 .tdud-hero-avatar { flex: none; width: 76px; height: 76px; padding: 3px; border-radius: 50%; background: linear-gradient(135deg, #f6e7bd, #9c7a36 50%, #f6e7bd); }
 .tdud-hero-avatar .tdud-avatar { width: 100%; height: 100%; font-size: 32px; background: var(--obsidian); color: var(--gold-soft); }
+.tdud-hero-avatar .tdud-avatar--img { display: block; object-fit: cover; background: var(--obsidian); }
 .tdud-hero-text { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
-.tdud-hello { margin: 0; font-size: 14px; font-weight: 500; color: #b9bcc8; }
+.tdud-hello { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: 0.02em; color: #c9b98f; }
 .tdud-name {
-    margin: 0;
+    margin: 2px 0 0;
     max-width: 100%;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow-wrap: anywhere;
     font-family: var(--font-display);
-    font-size: clamp(38px, 7vw, 56px);
-    font-weight: 600;
-    line-height: 1.08;
+    font-size: clamp(30px, 6vw, 52px);
+    font-weight: 700;
+    line-height: 1.05;
+    letter-spacing: 0.005em;
     color: #f8eed3;
 }
 .tdud-tier {
@@ -634,6 +646,15 @@
     color: var(--gold-soft);
 }
 .tdud-tier.is-premium { border-color: transparent; color: #33260a; background: linear-gradient(135deg, #f7e8bc, #cba85f); }
+/* Partner / Premium Partner sits in the top-right corner of the card */
+.tdud-tier--corner {
+    position: absolute;
+    z-index: 2;
+    top: clamp(16px, 2.4vw, 24px);
+    right: clamp(16px, 2.4vw, 24px);
+    margin: 0;
+    box-shadow: 0 8px 18px -10px rgba(0, 0, 0, 0.7);
+}
 
 .tdud-pins { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 540px; margin: 0; padding-top: 20px; border-top: 1px solid rgba(236, 217, 168, 0.2); }
 .tdud-pin { display: flex; align-items: center; gap: 12px; min-width: 0; padding-right: 14px; }
@@ -642,11 +663,140 @@
 .tdud-pin-copy { display: flex; flex-direction: column; min-width: 0; }
 .tdud-pin dt { font-size: 12px; font-weight: 500; color: #a9adbb; }
 .tdud-pin dd { margin: 0; font-family: var(--font-display); font-size: 21px; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
-@media (max-width: 480px) {
-    .tdud-pins { grid-template-columns: minmax(0, 1fr); gap: 14px; }
-    .tdud-pin + .tdud-pin { padding-left: 0; border-left: 0; }
+@media (max-width: 560px) {
+    .tdud-hero { gap: 18px; padding: 58px 20px 20px; border-radius: 24px; }
+    .tdud-hero-main { gap: 14px; padding-right: 0; }
     .tdud-hero-avatar { width: 62px; height: 62px; }
-    .tdud-hero-art { top: 14px; bottom: auto; width: 34%; opacity: 0.18; }
+    .tdud-hero-avatar .tdud-avatar { font-size: 26px; }
+    .tdud-hero-art { right: 10px; bottom: 6px; width: 34%; opacity: 0.14; }
+    .tdud-pins { padding-top: 14px; }
+    .tdud-pin { gap: 9px; padding-right: 8px; }
+    .tdud-pin + .tdud-pin { padding-left: 12px; }
+    .tdud-pin-icon { width: 30px; height: 30px; }
+    .tdud-pin dd { font-size: 17px; }
+    .tdud-content { gap: 20px; }
+}
+@media (max-width: 340px) {
+    .tdud-pins { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+    .tdud-pin + .tdud-pin { padding-left: 0; border-left: 0; }
+}
+
+/* ==========================================================================
+   Lifelines: featured card right under the welcome card
+   ========================================================================== */
+
+.tdud-life {
+    --mx: 50%;
+    --my: 0%;
+    position: relative;
+    overflow: hidden;
+    isolation: isolate;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 18px;
+    padding: clamp(16px, 2.6vw, 24px) clamp(16px, 3vw, 28px);
+    border-radius: 24px;
+    border: 1px solid var(--champagne);
+    background: linear-gradient(115deg, #ffffff 35%, #f8efd8 100%);
+    box-shadow: var(--card-shadow);
+    transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.35s ease;
+}
+/* slow gold sheen that passes over the card now and then */
+.tdud-life::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    top: 0;
+    bottom: 0;
+    left: -40%;
+    width: 40%;
+    background: linear-gradient(100deg, transparent, rgba(236, 217, 168, 0.45), transparent);
+    transform: skewX(-18deg);
+    animation: tdud-life-sheen 6s ease-in-out 1.2s infinite;
+    pointer-events: none;
+}
+.tdud-life::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: radial-gradient(260px circle at var(--mx) var(--my), rgba(201, 164, 92, 0.18), transparent 65%);
+    opacity: 0;
+    transition: opacity 0.3s ease;
+    pointer-events: none;
+}
+@media (hover: hover) and (pointer: fine) {
+    .tdud-life:hover { transform: translateY(-3px); box-shadow: var(--card-shadow-hover); }
+    .tdud-life:hover::after { opacity: 1; }
+    .tdud-life:hover .tdud-life-cta svg { transform: translate(2px, -2px); }
+}
+.tdud-life:active { transform: scale(0.99); }
+
+.tdud-life-tile {
+    display: grid;
+    place-items: center;
+    width: 58px;
+    height: 58px;
+    border-radius: 18px;
+    color: var(--gold-soft);
+    background: linear-gradient(145deg, #2a2f40, var(--obsidian));
+    box-shadow: 0 14px 24px -14px rgba(10, 11, 16, 0.9), inset 0 0 0 1px rgba(236, 217, 168, 0.35);
+}
+.tdud-life-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.tdud-life-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--green);
+}
+.tdud-life-title {
+    font-family: var(--font-display);
+    font-size: clamp(28px, 4vw, 34px);
+    font-weight: 700;
+    line-height: 1.05;
+    color: var(--ink);
+}
+.tdud-life-title em {
+    margin-left: 6px;
+    font-family: var(--font-body);
+    font-style: normal;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--gold-ink);
+    vertical-align: middle;
+}
+.tdud-life-sub { font-size: 13.5px; line-height: 1.5; color: var(--ink-3); }
+.tdud-life-cta {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 13px 22px;
+    border-radius: 999px;
+    font-size: 14.5px;
+    font-weight: 800;
+    white-space: nowrap;
+    color: var(--gold-soft);
+    background: var(--obsidian);
+    box-shadow: 0 14px 24px -14px rgba(10, 11, 16, 0.9);
+}
+.tdud-life-cta svg { transition: transform 0.25s ease; }
+
+@keyframes tdud-life-sheen {
+    0%, 60% { left: -40%; }
+    100% { left: 120%; }
+}
+
+@media (max-width: 640px) {
+    .tdud-life { grid-template-columns: auto minmax(0, 1fr); gap: 12px 14px; }
+    .tdud-life-tile { width: 52px; height: 52px; border-radius: 16px; }
+    .tdud-life-cta { grid-column: 1 / -1; padding: 12px 18px; }
+    .tdud-life-sub { font-size: 13px; }
 }
 
 /* ==========================================================================
@@ -1101,16 +1251,6 @@
 .tdud-app-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 13.5px; font-weight: 800; color: var(--ink); }
 .tdud-go { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--line); transition: background 0.3s ease, color 0.3s ease; }
 
-/* Lifelines: the featured card (matched by its route, so no JS change) */
-.tdud-app[href$='/lifelines'] {
-    grid-column: 1 / -1;
-    min-height: 0;
-    padding: clamp(20px, 3vw, 28px);
-    border: 1px solid var(--champagne);
-    background: linear-gradient(120deg, #ffffff 40%, #f8efd8 100%);
-}
-.tdud-app[href$='/lifelines'] .tdud-tile { width: 54px; height: 54px; color: var(--gold-soft); background: var(--obsidian); border-color: var(--obsidian); }
-.tdud-app[href$='/lifelines'] .tdud-app-title { font-size: 34px; }
 
 @media (max-width: 759px) {
     .tdud-app:last-child { grid-column: 1 / -1; }
@@ -1122,7 +1262,7 @@
 @media (min-width: 760px) {
     .tdud-app-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 20px; }
     .tdud-app { grid-column: span 2; min-height: 220px; padding: 22px; }
-    .tdud-app:nth-child(n + 5) { grid-column: span 3; }
+    .tdud-app:nth-child(n + 4) { grid-column: span 3; }
 }
 
 /* ==========================================================================
