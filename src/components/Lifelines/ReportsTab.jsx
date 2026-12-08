@@ -674,6 +674,11 @@ const ReportRow = memo(function ReportRow({
   const active = screenMode === 'active';
   const tone =
     screenMode === 'terminated' ? 'term' : screenMode === 'inactive' ? 'idle' : isRepeat ? 'repeat' : isNew ? 'new' : 'base';
+  const legLetter = String(row?.leg_letter || row?.root_leg || row?.leg_type || '')
+    .replace(/^leg\s*/i, '')
+    .trim()
+    .toUpperCase()
+    .slice(0, 2);
 
   return (
     <div
@@ -688,8 +693,20 @@ const ReportRow = memo(function ReportRow({
         }
       }}
     >
-      {active && <span className={`rp-rank${rank <= 3 ? ` top top-${rank}` : ''}`}>{rank}</span>}
-      <span className="rp-avatar">{initialsOf(row.name, row.buyer_id)}</span>
+      {/* serial number for every member; medals only for the PV ranking */}
+      <span className={`rp-rank${active && rank <= 3 ? ` top top-${rank}` : ''}`}>{rank}</span>
+
+      {/* leg flag (replaces the initials circle) */}
+      {legLetter ? (
+        <span className="rp-flag" aria-label={`Leg ${legLetter}`} style={{ '--d': `${(rank % 5) * -0.45}s` }}>
+          <span className="rp-flag-cloth">
+            <b>LEG</b>
+            <i>{legLetter}</i>
+          </span>
+        </span>
+      ) : (
+        <span className="rp-flag empty" aria-hidden="true" />
+      )}
 
       <div className="rp-row-body">
         <div className="rp-row-top">
@@ -711,9 +728,6 @@ const ReportRow = memo(function ReportRow({
         </div>
         <div className="rp-meta">
           <span>ID {row.buyer_id}</span>
-          {(row.leg_type || row.leg_letter || row.root_leg) && (
-            <span className="lg">{row.leg_type || `Leg ${row.leg_letter || row.root_leg}`}</span>
-          )}
           {row.district && <span className="dist">{row.district}</span>}
           {active && isRepeat && prevPv > 0 && addedPv > 0 && (
             <span className="rp-plus">
@@ -794,6 +808,26 @@ export default function ReportsTab({
   const sentinelRef = useRef(null);
   const rowsLenRef = useRef(0);
   const loadingMoreRef = useRef(false);
+  const rootRef = useRef(null);
+
+  // "Wind" on scroll: flags flutter harder while the page is moving.
+  // Toggles a class directly on the root, so scrolling never re-renders the list.
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    let calmTimer = null;
+    const onScroll = () => {
+      const el = rootRef.current;
+      if (!el) return;
+      if (!el.classList.contains('windy')) el.classList.add('windy');
+      clearTimeout(calmTimer);
+      calmTimer = setTimeout(() => el.classList.remove('windy'), 450);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      clearTimeout(calmTimer);
+      window.removeEventListener('scroll', onScroll);
+    };
+  }, []);
 
   // Notification bookkeeping (refs, so no stale closures or side effects inside state updaters)
   const notifsRef = useRef([]);
@@ -1392,7 +1426,7 @@ export default function ReportsTab({
   const badgeText = unreadCount > 99 ? '99+' : String(unreadCount);
 
   return (
-    <div className="ll-card ll-sec rp-root" style={{ marginTop: 0 }}>
+    <div ref={rootRef} className="ll-card ll-sec rp-root" style={{ marginTop: 0 }}>
       <header className="rp-head">
         <h3>{modeMeta.title}</h3>
         <p>{modeMeta.sub}</p>
@@ -1412,12 +1446,18 @@ export default function ReportsTab({
               type="button"
               role="tab"
               aria-selected={screenMode === t.id}
+              aria-label={`${t.label} ${formatNumber(t.count)}`}
               className={`rp-seg-tab ${t.id}${screenMode === t.id ? ' on' : ''}`}
               onClick={() => setScreenMode(t.id)}
             >
+              {screenMode === t.id && (
+                /* key changes with the tab, so the bounce replays every time */
+                <span key={`cnt-${t.id}`} className="rp-seg-count" aria-hidden="true">
+                  {formatNumber(t.count)}
+                </span>
+              )}
               <Icon size={15} />
               <span>{t.label}</span>
-              <small>{formatNumber(t.count)}</small>
             </button>
           );
         })}
