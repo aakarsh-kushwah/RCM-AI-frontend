@@ -484,6 +484,62 @@
 .rp-sc.hero .k { color: rgba(233, 212, 154, 0.85); }
 .rp-sc.hero .v { color: var(--rp-gold-2); font-size: clamp(26px, 7vw, 34px); }
 
+/* ---------- Top 10 Leaderboard Banner & Divider ---------- */
+.rp-top10-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #f8f0d6 0%, #f1e4bd 100%);
+  border: 1px solid #e2ca8a;
+  margin-bottom: 2px;
+}
+.rp-top10-banner-ic {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--rp-ink);
+  color: var(--rp-gold-2);
+  flex: none;
+}
+.rp-top10-banner-title {
+  font-family: var(--rp-fd);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--rp-ink);
+  letter-spacing: -0.01em;
+}
+.rp-top10-banner-sub {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #7a5a14;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.rp-rest-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 2px 4px;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--rp-mu);
+  letter-spacing: 0.02em;
+}
+.rp-rest-divider::before,
+.rp-rest-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--rp-line);
+}
+
 /* ---------- Member list ---------- */
 .rp-list {
   display: flex;
@@ -497,6 +553,7 @@
   /* skip layout/paint work for rows that are off-screen: keeps long lists smooth */
   content-visibility: auto;
   contain-intrinsic-size: auto 72px;
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -505,13 +562,80 @@
   border: 1px solid var(--rp-line);
   background: var(--rp-card);
   cursor: pointer;
-  transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
+  transition: border-color 0.15s, box-shadow 0.15s, background 0.15s, transform 0.15s;
 }
 .rp-row:hover { border-color: var(--rp-gold-2); box-shadow: 0 12px 24px -20px rgba(14, 19, 48, 0.5); }
 .rp-row:active { background: #fdfbf5; }
-.rp-row.tone-new { border-color: #a6dcc0; background: linear-gradient(90deg, var(--rp-new-bg), #fff 70%); }
-.rp-row.tone-repeat { border-color: #f0cf8c; background: linear-gradient(90deg, var(--rp-rep-bg), #fff 70%); }
+.rp-row.tone-new:not(.is-top10) { border-color: #a6dcc0; background: linear-gradient(90deg, var(--rp-new-bg), #fff 70%); }
+.rp-row.tone-repeat:not(.is-top10) { border-color: #f0cf8c; background: linear-gradient(90deg, var(--rp-rep-bg), #fff 70%); }
 
+/* ---------- Top 10 Elevated Showcase Cards ---------- */
+.rp-row.is-top10 {
+  content-visibility: visible;
+  overflow: hidden;
+}
+
+/* Rank #1: Royal Obsidian & Champagne Gold Champion Card */
+.rp-row.podium-1 {
+  border: 1.5px solid #d4af6a;
+  background: linear-gradient(135deg, #17130d 0%, #2c2317 55%, #16120c 100%);
+  box-shadow: 0 14px 28px -16px rgba(21, 18, 14, 0.85), inset 0 0 0 1px rgba(244, 228, 184, 0.16);
+}
+.rp-row.podium-1:hover {
+  border-color: #f4e4b8;
+  box-shadow: 0 16px 32px -14px rgba(184, 144, 58, 0.55);
+}
+.rp-row.podium-1:active {
+  background: linear-gradient(135deg, #1f1911 0%, #352a1b 100%);
+}
+.rp-row.podium-1 .rp-nm-text {
+  color: #fffaf0;
+}
+.rp-row.podium-1 .rp-meta {
+  color: rgba(233, 212, 154, 0.78);
+}
+.rp-row.podium-1 .rp-main .pv {
+  color: #34d399;
+}
+.rp-row.podium-1 .rp-main .pv small {
+  color: rgba(167, 243, 208, 0.82);
+}
+.rp-row.podium-1 .rp-main .amt {
+  color: rgba(255, 255, 255, 0.78);
+}
+.rp-row.podium-1 .rp-flag-cloth::before {
+  border-left-color: rgba(244, 228, 184, 0.78);
+  border-right-color: rgba(244, 228, 184, 0.78);
+}
+
+/* Rank #2: Platinum Silver Podium Card */
+.rp-row.podium-2 {
+  border: 1.5px solid #c3cad6;
+  border-left: 4px solid #8c96a8;
+  background: linear-gradient(135deg, #ffffff 0%, #f1f4f9 100%);
+  box-shadow: 0 10px 22px -18px rgba(30, 41, 59, 0.45);
+}
+
+/* Rank #3: Warm Copper-Bronze Podium Card */
+.rp-row.podium-3 {
+  border: 1.5px solid #deb692;
+  border-left: 4px solid #b87743;
+  background: linear-gradient(135deg, #ffffff 0%, #fbf2e9 100%);
+  box-shadow: 0 10px 22px -18px rgba(146, 64, 14, 0.35);
+}
+
+/* Ranks #4 - #10: Champagne Gold Top 10 Club Cards */
+.rp-row.is-top10-club {
+  border: 1.25px solid #e2c98a;
+  border-left: 3.5px solid var(--rp-gold);
+  background: linear-gradient(135deg, #ffffff 0%, #fbf5e4 100%);
+  box-shadow: 0 8px 18px -16px rgba(184, 144, 58, 0.55);
+}
+.rp-row.is-top10-club:hover {
+  border-color: var(--rp-gold);
+}
+
+/* ---------- Rank Badges ---------- */
 .rp-rank {
   flex: none;
   width: 36px;
@@ -524,20 +648,54 @@
   font-variant-numeric: tabular-nums;
 }
 .rp-rank.top {
-  width: 26px;
-  min-width: 26px;
-  margin: 0 5px;
+  width: 28px;
+  min-width: 28px;
+  margin: 0 4px;
+  height: 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  line-height: 1;
+  border-radius: 9px;
+  color: #2b1e00;
+  font-weight: 900;
+}
+.rp-crown {
+  margin-bottom: 1px;
+  color: #4a3200;
+}
+.rp-rank.top-1 {
+  background: linear-gradient(135deg, #fff0be 0%, #e5be62 55%, #c79834 100%);
+  box-shadow: 0 4px 10px -3px rgba(212, 175, 106, 0.75);
+}
+.rp-rank.top-2 {
+  background: linear-gradient(135deg, #f8f9fb 0%, #cfd5e0 100%);
+  color: #1e293b;
+  box-shadow: 0 3px 8px -4px rgba(15, 23, 42, 0.45);
+}
+.rp-rank.top-3 {
+  background: linear-gradient(135deg, #f7dfc8 0%, #d49b6a 100%);
+  color: #3d1d05;
+  box-shadow: 0 3px 8px -4px rgba(120, 53, 15, 0.45);
+}
+.rp-rank.top10-num {
+  width: 28px;
+  min-width: 28px;
   height: 24px;
+  margin: 0 4px;
   display: grid;
   place-items: center;
   border-radius: 8px;
-  color: #3b2a00;
+  background: var(--rp-gold-soft);
+  border: 1px solid #dfc47e;
+  color: #7a5a14;
+  font-size: 11.5px;
+  font-weight: 900;
 }
-.rp-rank.top-1 { background: linear-gradient(135deg, #f7e7b4, #d9b45a); }
-.rp-rank.top-2 { background: linear-gradient(135deg, #f1f2f5, #c7ccd6); }
-.rp-rank.top-3 { background: linear-gradient(135deg, #f3d9c0, #cf9a6b); }
 
-/* ---------- Leg flag (replaces the initials circle) ---------- */
+/* ---------- Leg flag (replaces the initials circle in All legs) ---------- */
 .rp-flag {
   position: relative;
   flex: none;
@@ -690,6 +848,7 @@
   white-space: nowrap;
 }
 .rp-plus { color: var(--rp-rep); font-weight: 800; font-size: 11px; }
+.rp-row.podium-1 .rp-plus { color: #f6d27a; }
 
 .rp-badge {
   flex: none;
@@ -703,6 +862,16 @@
   letter-spacing: 0.02em;
   white-space: nowrap;
 }
+.rp-badge.top10 {
+  background: var(--rp-gold-soft);
+  color: #7a5a14;
+  box-shadow: inset 0 0 0 1px #dfc47e;
+}
+.rp-badge.top10.champion {
+  background: linear-gradient(135deg, #f7e7b4, #d9b45a);
+  color: #2b1e00;
+  box-shadow: none;
+}
 .rp-badge.new { background: var(--rp-new); color: #fff; }
 .rp-badge.repeat { background: var(--rp-rep-bg); color: var(--rp-rep); box-shadow: inset 0 0 0 1px #f0cf8c; }
 .rp-badge.idle { background: var(--rp-rep-bg); color: var(--rp-rep); }
@@ -714,22 +883,24 @@
   font-variant-numeric: tabular-nums;
 }
 .rp-main .pv {
-  font-family: var(--rp-fd);
-  font-size: 16px;
-  font-weight: 600;
+  font-family: var(--rp-fb);
+  font-size: 14.5px;
+  font-weight: 800;
   color: var(--rp-new);
-  line-height: 1.15;
+  line-height: 1.2;
   white-space: nowrap;
 }
 .rp-main .pv small {
   margin-left: 3px;
   font-family: var(--rp-fb);
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 800;
-  color: var(--rp-mu);
+  color: var(--rp-new);
+  opacity: 0.85;
 }
 .rp-main .amt {
   margin-top: 2px;
+  font-family: var(--rp-fb);
   font-size: 11.5px;
   font-weight: 700;
   color: var(--rp-mu);
@@ -1121,7 +1292,7 @@
 @keyframes rp-slide { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
 
 @media (prefers-reduced-motion: reduce) {
-  .rp-seg-thumb, .rp-spin, .rp-portal, .rp-sheet, .rp-seg-count, .rp-flag-cloth, .rp-flag-cloth::after { animation: none !important; transition: none !important; }
+  .rp-seg-thumb, .rp-spin, .rp-portal, .rp-sheet, .rp-seg-count, .rp-flag-cloth, .rp-flag-cloth::after, .rp-row { animation: none !important; transition: none !important; }
 }
 
 /* ---------- Tablet and desktop ---------- */
@@ -1131,7 +1302,7 @@
   .rp-strip-arrow { display: grid; }
   .rp-leg { min-width: 150px; }
   .rp-row { padding: 12px 16px; gap: 12px; }
-  .rp-main .pv { font-size: 18px; }
+  .rp-main .pv { font-size: 16px; }
 
   .rp-portal.rp-sheet-backdrop { align-items: center; }
   .rp-sheet { border-radius: 24px; max-height: 80vh; padding-bottom: 0; animation-name: rp-slide; }
@@ -1149,7 +1320,8 @@
   .rp-monthbtn b { font-size: 14px; }
   .rp-avatar { width: 38px; height: 38px; font-size: 14px; }
   .rp-rank { width: 32px; min-width: 32px; font-size: 11px; }
-  .rp-rank.top { width: 24px; min-width: 24px; margin: 0 4px; }
+  .rp-rank.top, .rp-rank.top10-num { width: 25px; min-width: 25px; margin: 0 3px; }
+  .rp-badge.top10 { font-size: 8.5px; padding: 1.5px 5px; }
   .rp-row { gap: 8px; padding: 10px; }
   .rp-meta .dist { max-width: 90px; }
 }

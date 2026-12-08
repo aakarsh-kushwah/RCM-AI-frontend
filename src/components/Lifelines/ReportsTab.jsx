@@ -19,7 +19,9 @@ import {
   CheckCheck,
   Trash2,
   ArrowLeft,
-  TrendingUp
+  TrendingUp,
+  Crown,
+  Trophy
 } from 'lucide-react';
 import './ReportsTab.css';
 
@@ -664,6 +666,8 @@ const ReportRow = memo(function ReportRow({
   item,
   rank,
   screenMode,
+  showFlag,
+  isTop10,
   onOpen,
   formatNumber,
   formatCompactIndian
@@ -672,6 +676,7 @@ const ReportRow = memo(function ReportRow({
   const prevPv = toNum(row?.previous_pv ?? 0);
   const addedPv = toNum(row?.added_pv ?? 0);
   const active = screenMode === 'active';
+  const isPodium = isTop10 && rank <= 3;
   const tone =
     screenMode === 'terminated' ? 'term' : screenMode === 'inactive' ? 'idle' : isRepeat ? 'repeat' : isNew ? 'new' : 'base';
   const legLetter = String(row?.leg_letter || row?.root_leg || row?.leg_type || '')
@@ -680,9 +685,26 @@ const ReportRow = memo(function ReportRow({
     .toUpperCase()
     .slice(0, 2);
 
+  const rowClasses = [
+    'rp-row',
+    `tone-${tone}`,
+    isTop10 ? 'is-top10' : '',
+    isPodium ? `is-podium podium-${rank}` : isTop10 ? 'is-top10-club' : ''
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const rankClasses = [
+    'rp-rank',
+    active && rank <= 3 ? `top top-${rank}` : '',
+    isTop10 && rank > 3 ? 'top10-num' : ''
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   return (
     <div
-      className={`rp-row tone-${tone}`}
+      className={rowClasses}
       role="button"
       tabIndex={0}
       onClick={() => onOpen?.(row)}
@@ -693,26 +715,35 @@ const ReportRow = memo(function ReportRow({
         }
       }}
     >
-      {/* serial number for every member; medals only for the PV ranking */}
-      <span className={`rp-rank${active && rank <= 3 ? ` top top-${rank}` : ''}`}>{rank}</span>
+      {/* serial number for every member; crown/medals for Top 3 and gold pill for Top 4-10 */}
+      <span className={rankClasses}>
+        {active && rank === 1 && <Crown size={10} strokeWidth={2.6} className="rp-crown" aria-hidden="true" />}
+        <span>{rank}</span>
+      </span>
 
-      {/* leg flag (replaces the initials circle) */}
-      {legLetter ? (
-        <span className="rp-flag" aria-label={`Leg ${legLetter}`} style={{ '--d': `${(rank % 5) * -0.45}s` }}>
-          <span className="rp-flag-cloth">
-            <b>LEG</b>
-            <i>{legLetter}</i>
+      {/* leg flag: shown ONLY when viewing "All legs" (mixed members); hidden when a specific leg is selected */}
+      {showFlag &&
+        (legLetter ? (
+          <span className="rp-flag" aria-label={`Leg ${legLetter}`} style={{ '--d': `${(rank % 5) * -0.45}s` }}>
+            <span className="rp-flag-cloth">
+              <b>LEG</b>
+              <i>{legLetter}</i>
+            </span>
           </span>
-        </span>
-      ) : (
-        <span className="rp-flag empty" aria-hidden="true" />
-      )}
+        ) : (
+          <span className="rp-flag empty" aria-hidden="true" />
+        ))}
 
       <div className="rp-row-body">
         <div className="rp-row-top">
           <span className="rp-nm-text" title={row.name}>
             {row.name || `Associate #${row.buyer_id}`}
           </span>
+          {isTop10 && (
+            <span className={`rp-badge top10${rank === 1 ? ' champion' : ''}`}>
+              <Trophy size={9} /> {rank === 1 ? 'TOP #1' : 'TOP 10'}
+            </span>
+          )}
           {active && isNew && (
             <span className="rp-badge new">
               <Sparkles size={10} /> NEW
@@ -844,10 +875,11 @@ export default function ReportsTab({
   }, [loadingMore]);
 
   useEffect(() => {
-    const tick = () => setCurrentMonthKey((prev) => {
-      const next = getCurrentMonthKey();
-      return next === prev ? prev : next;
-    });
+    const tick = () =>
+      setCurrentMonthKey((prev) => {
+        const next = getCurrentMonthKey();
+        return next === prev ? prev : next;
+      });
     const id = setInterval(tick, 60000);
     document.addEventListener('visibilitychange', tick);
     return () => {
@@ -1360,6 +1392,13 @@ export default function ReportsTab({
   );
 
   const hasSearch = Boolean(searchInput.trim());
+  const showFlags = legFilter === 'all';
+  const showTop10Showcase = !hasSearch && screenMode === 'active' && viewRows.length > 0 && viewRows[0].pv > 0;
+  const top10Count = useMemo(
+    () => (showTop10Showcase ? viewRows.slice(0, 10).filter((d) => d.pv > 0).length : 0),
+    [showTop10Showcase, viewRows]
+  );
+
   const targetMaxRows = Math.max(totalServerCount, activeLegOption?.count || 0);
   const hasMoreFromServer = serverHasMore && !connectionBroken && !hasSearch && rows.length > 0;
 
@@ -1575,17 +1614,45 @@ export default function ReportsTab({
           </div>
         ) : viewRows.length > 0 ? (
           <>
-            {viewRows.map((item, i) => (
-              <ReportRow
-                key={item.row.buyer_id}
-                item={item}
-                rank={i + 1}
-                screenMode={screenMode}
-                onOpen={onOpenMember}
-                formatNumber={formatNumber}
-                formatCompactIndian={formatCompactIndian}
-              />
-            ))}
+            {showTop10Showcase && top10Count > 0 && (
+              <div className="rp-top10-banner" aria-label={`Top ${top10Count} Purchasers`}>
+                <span className="rp-top10-banner-ic">
+                  <Trophy size={13} />
+                </span>
+                <span className="rp-top10-banner-title">Top {top10Count} Purchasers</span>
+                <span className="rp-top10-banner-sub">
+                  {legFilter === 'all' ? 'Highest in Group' : `Highest in Leg ${legFilter}`}
+                </span>
+              </div>
+            )}
+
+            {viewRows.map((item, i) => {
+              const rank = i + 1;
+              const isTop10Row = showTop10Showcase && rank <= 10 && item.pv > 0;
+              return (
+                <React.Fragment key={item.row.buyer_id}>
+                  {showTop10Showcase && i === 10 && (
+                    <div className="rp-rest-divider" aria-hidden="true">
+                      <span>
+                        All Purchasers · 11+
+                        {totals.buyers > 10 ? ` (${formatNumber(totals.buyers - 10)})` : ''}
+                      </span>
+                    </div>
+                  )}
+                  <ReportRow
+                    item={item}
+                    rank={rank}
+                    screenMode={screenMode}
+                    showFlag={showFlags}
+                    isTop10={isTop10Row}
+                    onOpen={onOpenMember}
+                    formatNumber={formatNumber}
+                    formatCompactIndian={formatCompactIndian}
+                  />
+                </React.Fragment>
+              );
+            })}
+
             {hasMoreFromServer && (
               <div ref={sentinelRef} className="rp-more" aria-live="polite">
                 <span className="rp-spin sm" />

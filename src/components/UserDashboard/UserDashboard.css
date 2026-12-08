@@ -590,8 +590,10 @@
     isolation: isolate;
     display: flex;
     flex-direction: column;
-    gap: 26px;
-    padding: clamp(22px, 4.5vw, 40px);
+    justify-content: center;          /* photo + name sit in the middle, a little above centre */
+    gap: 22px;
+    min-height: 250px;
+    padding: clamp(26px, 4vw, 38px) clamp(22px, 4.5vw, 40px) 72px;   /* bottom room = badge */
     border-radius: 28px;
     color: #fff;
     background:
@@ -607,13 +609,28 @@
     border: 1px solid rgba(236, 217, 168, 0.16);
     pointer-events: none;
 }
-.tdud-hero-art { position: absolute; z-index: -1; right: 18px; bottom: 6px; width: min(38%, 250px); height: auto; opacity: 0.26; pointer-events: none; }
-.tdud-art-links path { fill: none; stroke: var(--champagne); stroke-width: 1; }
+.tdud-hero-art {          /* network tree on the right, clearly visible */
+    position: absolute;
+    z-index: -1;
+    top: 16px;
+    right: clamp(24px, 4vw, 52px);
+    width: min(28%, 220px);           /* ends above the badge */
+    height: auto;
+    opacity: 0.42;
+    pointer-events: none;
+}
+.tdud-art-links path { fill: none; stroke: var(--champagne); stroke-width: 1.3; }
 .tdud-art-nodes circle { fill: var(--obsidian); stroke: var(--gold-soft); stroke-width: 1.4; }
 .tdud-art-nodes .is-root { fill: var(--champagne); }
 
-.tdud-hero-main { display: flex; align-items: center; gap: 18px; min-width: 0; padding-right: clamp(0px, 14vw, 180px); }
-.tdud-hero-avatar { flex: none; width: 76px; height: 76px; padding: 3px; border-radius: 50%; background: linear-gradient(135deg, #f6e7bd, #9c7a36 50%, #f6e7bd); }
+.tdud-hero-main {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    min-width: 0;
+    padding-right: min(34%, 280px);   /* keeps the name clear of the tree */
+}
+.tdud-hero-avatar { flex: none; width: 88px; height: 88px; box-shadow: 0 16px 30px -14px rgba(0, 0, 0, 0.8); padding: 3px; border-radius: 50%; background: linear-gradient(135deg, #f6e7bd, #9c7a36 50%, #f6e7bd); }
 .tdud-hero-avatar .tdud-avatar { width: 100%; height: 100%; font-size: 32px; background: var(--obsidian); color: var(--gold-soft); }
 .tdud-hero-avatar .tdud-avatar--img { display: block; object-fit: cover; background: var(--obsidian); }
 .tdud-hero-text { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
@@ -632,6 +649,7 @@
     line-height: 1.05;
     letter-spacing: 0.005em;
     color: #f8eed3;
+    text-shadow: 0 2px 14px rgba(10, 11, 16, 0.9);
 }
 .tdud-tier {
     display: inline-flex;
@@ -650,13 +668,13 @@
 .tdud-tier--corner {
     position: absolute;
     z-index: 2;
-    top: clamp(16px, 2.4vw, 24px);
+    bottom: clamp(16px, 2.4vw, 22px);
     right: clamp(16px, 2.4vw, 24px);
     margin: 0;
     box-shadow: 0 8px 18px -10px rgba(0, 0, 0, 0.7);
 }
 
-.tdud-pins { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 540px; margin: 0; padding-top: 20px; border-top: 1px solid rgba(236, 217, 168, 0.2); }
+.tdud-pins { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; max-width: 540px; margin: 0; padding-top: 20px; border-top: 1px solid rgba(236, 217, 168, 0.2); }
 .tdud-pin { display: flex; align-items: center; gap: 12px; min-width: 0; padding-right: 14px; }
 .tdud-pin + .tdud-pin { padding-left: 18px; border-left: 1px solid rgba(236, 217, 168, 0.2); }
 .tdud-pin-icon { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; border: 1px solid rgba(236, 217, 168, 0.4); color: var(--gold-soft); }
@@ -664,11 +682,21 @@
 .tdud-pin dt { font-size: 12px; font-weight: 500; color: #a9adbb; }
 .tdud-pin dd { margin: 0; font-family: var(--font-display); font-size: 21px; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
 @media (max-width: 560px) {
-    .tdud-hero { gap: 18px; padding: 58px 20px 20px; border-radius: 24px; }
-    .tdud-hero-main { gap: 14px; padding-right: 0; }
-    .tdud-hero-avatar { width: 62px; height: 62px; }
+    .tdud-hero { gap: 16px; min-height: 206px; padding: 24px 18px 62px; border-radius: 24px; }
+    .tdud-hero-main { gap: 12px; padding-right: 36%; }
+    .tdud-hero-avatar { width: 64px; height: 64px; }
     .tdud-hero-avatar .tdud-avatar { font-size: 26px; }
-    .tdud-hero-art { right: 10px; bottom: 6px; width: 34%; opacity: 0.14; }
+    .tdud-hello { font-size: 13px; }
+    .tdud-name { font-size: clamp(24px, 7vw, 28px); }
+    /* tree stays visible on the right and softly fades towards the name */
+    .tdud-hero-art {
+        top: 14px;
+        right: 10px;
+        width: 38%;
+        opacity: 0.4;
+        -webkit-mask-image: radial-gradient(ellipse 70% 75% at 70% 40%, #000 45%, transparent 80%);
+        mask-image: radial-gradient(ellipse 70% 75% at 70% 40%, #000 45%, transparent 80%);
+    }
     .tdud-pins { padding-top: 14px; }
     .tdud-pin { gap: 9px; padding-right: 8px; }
     .tdud-pin + .tdud-pin { padding-left: 12px; }
