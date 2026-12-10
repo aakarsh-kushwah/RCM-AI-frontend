@@ -2,6 +2,12 @@
  * @file UserDashboard.jsx
  * @description Team Dekho – premium partner dashboard.
  *
+ * LAUNCH MODE: only "Lifelines" is live right now.
+ * Every other feature is shown as "Coming soon" and cannot be opened.
+ *
+ * To go live with a feature later, flip its flag in FEATURES below to true.
+ * To bring the upgrade UI back, set SHOW_UPGRADE to true.
+ *
  * Built to stay cheap at very high traffic:
  *  - No scroll listener: the "scrolled" top-bar state comes from an IntersectionObserver sentinel.
  *  - One delegated pointer handler (rAF-throttled) drives the card spotlight instead of one per card.
@@ -9,8 +15,7 @@
  *    toggle...) never re-renders the grids.
  *  - Document listeners (outside click / Escape) exist only while the profile menu is open.
  *  - Reveal animation is toggled on the DOM (zero React renders) and is armed before first paint.
- *  - Cards are real <Link>/<a> elements: native prefetch-friendly, middle-click, right-click,
- *    no popup-blocker issue for the meeting link, and no button-inside-button nesting.
+ *  - Live cards are real <Link>/<a> elements: native prefetch-friendly, middle-click, right-click.
  */
 
 import React, {
@@ -26,7 +31,7 @@ import { useNavigate, useLocation, Link } from 'react-router-dom';
 import {
     ChevronRight, Zap, Star, TrendingUp, LogOut, ArrowUpRight, Sparkles, Bell, BellOff, X,
     Film, Download, Package, Youtube, Video, Check, Crown, Award, Trophy, Share2, Smartphone,
-    TreePine,
+    TreePine, Lock, Clock,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import usePushNotification from '../../hooks/usePushNotification';
@@ -34,6 +39,24 @@ import useInstallPrompt from '../../hooks/useInstallPrompt';
 import { playInstallAbsorb } from '../../utils/installFx';
 import BrandLogo from '../../components/BrandLogo/BrandLogo';
 import './UserDashboard.css';
+
+/* ------------------------------------------------------------------ */
+/* Feature switches (edit these to go live)                            */
+/* ------------------------------------------------------------------ */
+
+const FEATURES = {
+    lifelines: true,   // LIVE
+    assistant: false,  // coming soon
+    meeting: false,    // coming soon
+    shorts: false,     // coming soon
+    leaders: false,    // coming soon
+    products: false,   // coming soon
+    growth: false,     // coming soon
+    channels: false,   // coming soon
+};
+
+// Upgrade / Pro UI (banner, upgrade pill, PRO badge). Hidden for now.
+const SHOW_UPGRADE = false;
 
 /* ------------------------------------------------------------------ */
 /* Config                                                              */
@@ -49,16 +72,16 @@ const PAGE_BG = '#f4f5fc';
 const NAV_BG = '#f4f5fc';
 
 const NAV_ITEMS = [
-    { path: '/lifelines', label: 'Lifelines', icon: TreePine, featured: true },
-    { path: '/chat', label: 'Assistant', icon: Zap },
+    { key: 'lifelines', path: '/lifelines', label: 'Lifelines', icon: TreePine, featured: true },
+    { key: 'assistant', path: '/chat', label: 'Assistant', icon: Zap },
 ];
 
 const MODULES = [
-    { path: '/shorts', title: 'Shorts', sub: '60s micro-learning and sales hacks', cta: 'Explore Feed', icon: Film, tone: 'rose' },
-    { path: '/leaders-videos', title: 'Leader Academy', sub: 'Training from top direct-selling leaders', cta: 'Watch Classes', icon: Star, tone: 'teal', badge: 'Academy' },
-    { path: '/products-videos', title: 'Product Catalog', sub: 'Browse items with visual guides and demos', cta: 'Browse Products', icon: Package, tone: 'orange', badge: 'Catalog' },
-    { path: '/daily-report', title: 'Growth & PV', sub: "Full breakdown of this month's numbers", cta: 'View Reports', icon: TrendingUp, tone: 'green', badge: 'Analytics' },
-    { path: '/channels-videos', title: 'Official Channels', sub: 'Auto-synced YouTube feeds and live broadcasts', cta: 'Open Channels', icon: Youtube, tone: 'sky', badge: 'Live', live: true },
+    { key: 'shorts', path: '/shorts', title: 'Shorts', sub: '60s micro-learning and sales hacks', cta: 'Explore Feed', icon: Film, tone: 'rose' },
+    { key: 'leaders', path: '/leaders-videos', title: 'Leader Academy', sub: 'Training from top direct-selling leaders', cta: 'Watch Classes', icon: Star, tone: 'teal', badge: 'Academy' },
+    { key: 'products', path: '/products-videos', title: 'Product Catalog', sub: 'Browse items with visual guides and demos', cta: 'Browse Products', icon: Package, tone: 'orange', badge: 'Catalog' },
+    { key: 'growth', path: '/daily-report', title: 'Growth & PV', sub: "Full breakdown of this month's numbers", cta: 'View Reports', icon: TrendingUp, tone: 'green', badge: 'Analytics' },
+    { key: 'channels', path: '/channels-videos', title: 'Official Channels', sub: 'Auto-synced YouTube feeds and live broadcasts', cta: 'Open Channels', icon: Youtube, tone: 'sky', badge: 'Live', live: true },
 ];
 
 const INSTALL_COPY = {
@@ -353,6 +376,14 @@ const SignOutConfirm = memo(({ onCancel, onConfirm }) => (
     </div>
 ));
 
+/** Small "Coming soon" pill, reused by every locked card. */
+const SoonBadge = memo(() => (
+    <span className="tdud-badge tdud-badge--soon">
+        <Clock size={11} strokeWidth={2.4} />
+        Coming soon
+    </span>
+));
+
 const Hero = memo(({ greeting, displayName, initial, photos, role, premium, pins }) => (
     <section className="tdud-hero" data-reveal style={{ '--i': 0 }} aria-label="Welcome">
         <svg className="tdud-hero-art" viewBox="0 0 260 200" aria-hidden="true">
@@ -413,7 +444,7 @@ const Hero = memo(({ greeting, displayName, initial, photos, role, premium, pins
     </section>
 ));
 
-/* Lifelines: the most used feature, shown right under the welcome card */
+/* Lifelines: the live feature, shown right under the welcome card */
 const LifelinesCard = memo(() => (
     <Link
         to="/lifelines"
@@ -660,57 +691,119 @@ const InstalledRow = memo(({ fresh, standalone }) => (
     </div>
 ));
 
-const AiCard = memo(({ isPremium }) => (
-    <article className="tdud-feature tdud-feature--ai" data-spot data-reveal style={{ '--i': 2 }}>
-        <Link to="/chat" className="tdud-feature-link" aria-label="Open your AI assistant">
+const AiCard = memo(({ live, isPremium }) => {
+    const body = (
+        <>
             <span className="tdud-tile tdud-tile--ai"><Sparkles size={24} strokeWidth={1.8} /></span>
             <span className="tdud-feature-copy">
                 <span className="tdud-feature-title">Your Assistant</span>
                 <span className="tdud-feature-sub">Ask about PV, products, training, anything</span>
             </span>
-            <span className="tdud-cta">
-                <span>Open assistant</span>
-                <ArrowUpRight size={16} strokeWidth={2.2} />
-            </span>
-        </Link>
-        {isPremium ? (
-            <span className="tdud-pro" aria-label="Pro user"><Crown size={13} strokeWidth={2.4} /> PRO</span>
-        ) : (
-            <Link to="/payment-setup" className="tdud-upgrade-pill" aria-label="Upgrade to Pro">
-                Upgrade <ChevronRight size={14} />
+        </>
+    );
+
+    if (!live) {
+        return (
+            <article
+                className="tdud-feature tdud-feature--ai is-locked"
+                data-reveal
+                style={{ '--i': 3 }}
+                aria-disabled="true"
+                aria-label="Your Assistant, coming soon"
+            >
+                <div className="tdud-feature-link">
+                    {body}
+                    <span className="tdud-cta tdud-cta--soon">
+                        <Lock size={15} strokeWidth={2.2} />
+                        <span>Coming soon</span>
+                    </span>
+                </div>
+                <SoonBadge />
+            </article>
+        );
+    }
+
+    return (
+        <article className="tdud-feature tdud-feature--ai" data-spot data-reveal style={{ '--i': 3 }}>
+            <Link to="/chat" className="tdud-feature-link" aria-label="Open your AI assistant">
+                {body}
+                <span className="tdud-cta">
+                    <span>Open assistant</span>
+                    <ArrowUpRight size={16} strokeWidth={2.2} />
+                </span>
             </Link>
-        )}
-    </article>
-));
+            {SHOW_UPGRADE && (isPremium ? (
+                <span className="tdud-pro" aria-label="Pro user"><Crown size={13} strokeWidth={2.4} /> PRO</span>
+            ) : (
+                <Link to="/payment-setup" className="tdud-upgrade-pill" aria-label="Upgrade to Pro">
+                    Upgrade <ChevronRight size={14} />
+                </Link>
+            ))}
+        </article>
+    );
+});
 
-const TeamCard = memo(() => (
-    <article className="tdud-feature tdud-feature--team" data-spot data-reveal style={{ '--i': 3 }}>
-        <a
-            href={TEAM_DEKHO_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="tdud-feature-link"
-            aria-label="Start a Team Dekho video meeting (opens in a new tab)"
-        >
-            <span className="tdud-team-top">
-                <span className="tdud-plate"><BrandLogo /></span>
-                <span className="tdud-chip"><i className="tdud-live-dot" /> HD Meetings</span>
-            </span>
-            <span className="tdud-feature-copy">
-                <span className="tdud-feature-title">Start a Video Meeting</span>
-                <span className="tdud-feature-sub">Crystal-clear team calls, up to 90% cheaper than Zoom</span>
-            </span>
-            <span className="tdud-cta tdud-cta--aqua">
-                <Video size={16} strokeWidth={2.2} />
-                <span>Start Meeting</span>
-                <ArrowUpRight size={16} strokeWidth={2.2} />
-            </span>
-        </a>
-    </article>
-));
+const TeamCard = memo(({ live }) => {
+    const top = (
+        <span className="tdud-team-top">
+            <span className="tdud-plate"><BrandLogo /></span>
+            {live
+                ? <span className="tdud-chip"><i className="tdud-live-dot" /> HD Meetings</span>
+                : <SoonBadge />}
+        </span>
+    );
+    const copy = (
+        <span className="tdud-feature-copy">
+            <span className="tdud-feature-title">Start a Video Meeting</span>
+            <span className="tdud-feature-sub">Crystal-clear team calls, up to 90% cheaper than Zoom</span>
+        </span>
+    );
 
+    if (!live) {
+        return (
+            <article
+                className="tdud-feature tdud-feature--team is-locked"
+                data-reveal
+                style={{ '--i': 4 }}
+                aria-disabled="true"
+                aria-label="Video meetings, coming soon"
+            >
+                <div className="tdud-feature-link">
+                    {top}
+                    {copy}
+                    <span className="tdud-cta tdud-cta--soon">
+                        <Lock size={15} strokeWidth={2.2} />
+                        <span>Coming soon</span>
+                    </span>
+                </div>
+            </article>
+        );
+    }
+
+    return (
+        <article className="tdud-feature tdud-feature--team" data-spot data-reveal style={{ '--i': 4 }}>
+            <a
+                href={TEAM_DEKHO_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="tdud-feature-link"
+                aria-label="Start a Team Dekho video meeting (opens in a new tab)"
+            >
+                {top}
+                {copy}
+                <span className="tdud-cta tdud-cta--aqua">
+                    <Video size={16} strokeWidth={2.2} />
+                    <span>Start Meeting</span>
+                    <ArrowUpRight size={16} strokeWidth={2.2} />
+                </span>
+            </a>
+        </article>
+    );
+});
+
+/* Kept for later: rendered only when SHOW_UPGRADE is true. */
 const UpgradeBanner = memo(() => (
-    <section className="tdud-upgrade" data-reveal style={{ '--i': 4 }} aria-label="Upgrade to Pro">
+    <section className="tdud-upgrade" data-reveal style={{ '--i': 5 }} aria-label="Upgrade to Pro">
         <span className="tdud-upgrade-icon"><Sparkles size={20} strokeWidth={2} /></span>
         <span className="tdud-upgrade-text">
             <strong>Unlock Pro AI &amp; Tools</strong>
@@ -722,8 +815,35 @@ const UpgradeBanner = memo(() => (
     </section>
 ));
 
-const ModuleCard = memo(({ item, index }) => {
+const ModuleCard = memo(({ item, index, live }) => {
     const Icon = item.icon;
+    const style = { '--i': index + 5 };
+
+    if (!live) {
+        return (
+            <div
+                className="tdud-app is-locked"
+                data-tone={item.tone}
+                data-reveal
+                style={style}
+                aria-disabled="true"
+                aria-label={`${item.title}, coming soon`}
+            >
+                <span className="tdud-app-head">
+                    <span className="tdud-tile"><Icon size={22} strokeWidth={1.9} /></span>
+                    <SoonBadge />
+                </span>
+                <span className="tdud-app-body">
+                    <span className="tdud-app-title">{item.title}</span>
+                    <span className="tdud-app-sub">{item.sub}</span>
+                </span>
+                <span className="tdud-app-foot">
+                    <span className="tdud-soon-note"><Lock size={13} strokeWidth={2.3} /> Coming soon</span>
+                </span>
+            </div>
+        );
+    }
+
     return (
         <Link
             to={item.path}
@@ -731,7 +851,7 @@ const ModuleCard = memo(({ item, index }) => {
             data-tone={item.tone}
             data-spot
             data-reveal
-            style={{ '--i': index + 5 }}
+            style={style}
         >
             <span className="tdud-app-head">
                 <span className="tdud-tile"><Icon size={22} strokeWidth={1.9} /></span>
@@ -815,6 +935,9 @@ const UserDashboard = () => {
             max && { key: 'max', label: 'Max pin', value: max, Icon: Trophy },
         ].filter(Boolean);
     }, [user?.pin_data]);
+
+    const quickLive = FEATURES.assistant || FEATURES.meeting;
+    const toolsLive = MODULES.some((m) => FEATURES[m.key]);
 
     useEffect(() => {
         const el = sentinelRef.current;
@@ -922,6 +1045,20 @@ const UserDashboard = () => {
                 <nav className="tdud-nav" aria-label="Primary">
                     {NAV_ITEMS.map((item) => {
                         const Icon = item.icon;
+                        if (!FEATURES[item.key]) {
+                            return (
+                                <span
+                                    key={item.label}
+                                    className="tdud-nav-item is-locked"
+                                    aria-disabled="true"
+                                    title="Coming soon"
+                                >
+                                    <Icon size={19} strokeWidth={1.8} />
+                                    <span>{item.label}</span>
+                                    <span className="tdud-nav-soon">Soon</span>
+                                </span>
+                            );
+                        }
                         const active = location.pathname === item.path;
                         return (
                             <Link
@@ -1036,7 +1173,8 @@ const UserDashboard = () => {
                         pins={pins}
                     />
 
-                    <LifelinesCard />
+                    {/* Live feature: always on top */}
+                    {FEATURES.lifelines && <LifelinesCard />}
 
                     {showInstallCard && (
                         <InstallCard
@@ -1052,20 +1190,27 @@ const UserDashboard = () => {
                     )}
 
                     <section aria-labelledby="tdud-h-quick">
-                        <h2 className="tdud-h2" id="tdud-h-quick">Quick access</h2>
+                        <h2 className="tdud-h2" id="tdud-h-quick">
+                            {quickLive ? 'Quick access' : 'Coming soon'}
+                        </h2>
+                        {!quickLive && (
+                            <p className="tdud-soon-intro">We’re building these for you. They’ll unlock very soon.</p>
+                        )}
                         <div className="tdud-feature-grid">
-                            <AiCard isPremium={isPremium} />
-                            <TeamCard />
+                            <AiCard live={FEATURES.assistant} isPremium={isPremium} />
+                            <TeamCard live={FEATURES.meeting} />
                         </div>
                     </section>
 
-                    {!isPremium && <UpgradeBanner />}
+                    {SHOW_UPGRADE && !isPremium && <UpgradeBanner />}
 
                     <section aria-labelledby="tdud-h-tools">
-                        <h2 className="tdud-h2" id="tdud-h-tools">Your toolkit</h2>
+                        <h2 className="tdud-h2" id="tdud-h-tools">
+                            {toolsLive ? 'Your toolkit' : 'Also on the way'}
+                        </h2>
                         <div className="tdud-app-grid">
                             {MODULES.map((item, i) => (
-                                <ModuleCard key={item.path} item={item} index={i} />
+                                <ModuleCard key={item.path} item={item} index={i} live={FEATURES[item.key]} />
                             ))}
                         </div>
                     </section>
