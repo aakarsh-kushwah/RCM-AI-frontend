@@ -39,7 +39,7 @@ const SCREEN_MODES = ['active', 'inactive', 'terminated'];
 const NOTIF_STORAGE_PREFIX = 'rcm_purchase_notifs_v3_';
 const MAX_NOTIFS = 150;
 const NOTIF_PAGE = 40;
-const TAG_PRIORITY = { JOINING: 0, NEW: 1, REPEAT: 2, UPDATED: 3 };
+const TAG_PRIORITY = { JOINING: 0, REACTIVATED: 1, NEW: 2, REPEAT: 3, UPDATED: 4 };
 
 const isServerQueryText = (q) =>
   /(pv|terminated|inactive|greater|less|above|below|>|<|leg\s+[a-z])/i.test(q);
@@ -241,11 +241,13 @@ const normalizeServerAlert = (raw) => {
   const tagType =
     rawType === 'NEW_JOINING' || rawType === 'JOINING'
       ? 'JOINING'
-      : rawType === 'REPEAT_BILL' || rawType === 'REPEAT'
-        ? 'REPEAT'
-        : rawType === 'NEW_BILL' || rawType === 'NEW'
-          ? 'NEW'
-          : 'UPDATED';
+      : rawType === 'REACTIVATED' || Boolean(Number(raw.is_reactivation))
+        ? 'REACTIVATED'
+        : rawType === 'REPEAT_BILL' || rawType === 'REPEAT'
+          ? 'REPEAT'
+          : rawType === 'NEW_BILL' || rawType === 'NEW'
+            ? 'NEW'
+            : 'UPDATED';
 
   const recordedAt = raw.created_at || raw.recordedAt || new Date().toISOString();
   const buyerId = raw.buyer_id;
@@ -264,6 +266,9 @@ const normalizeServerAlert = (raw) => {
     pv: toNum(raw.pv || 0),
     prevPv: toNum(raw.prev_pv || 0),
     addedPv: toNum(raw.added_pv || 0),
+    purchaseNo: Math.max(1, toNum(raw.purchase_no || 1)),
+    isReactivation: Boolean(Number(raw.is_reactivation)) || rawType === 'REACTIVATED',
+    message: raw.message || '',
     amt: toNum(raw.amt || 0),
     sponsorId: raw.sponsor_id || null,
     sponsorName: raw.sponsor_name || '',
@@ -484,7 +489,8 @@ const NOTIF_FILTERS = [
 const NOTIF_TEXT = {
   JOINING: 'joined your downline group',
   NEW: 'made a first purchase',
-  REPEAT: 'made a 2nd+ purchase',
+  REACTIVATED: 'reactivated from Terminated with a new bill',
+  REPEAT: 'made a repeat purchase',
   UPDATED: 'increased their purchase'
 };
 
@@ -524,7 +530,7 @@ const NotificationCenter = memo(function NotificationCenter({
     for (const n of items) {
       if (n.tagType === 'JOINING') c.JOINING += 1;
       else if (n.tagType === 'NEW') c.NEW += 1;
-      else if (n.tagType === 'REPEAT' || n.tagType === 'UPDATED') c.REPEAT += 1;
+      else if (n.tagType === 'REPEAT' || n.tagType === 'UPDATED' || n.tagType === 'REACTIVATED') c.REPEAT += 1;
     }
     return c;
   }, [items]);
@@ -702,7 +708,7 @@ const NotificationCenter = memo(function NotificationCenter({
                 {sec.list.map((n) => {
                   const tag = n.tagType || 'UPDATED';
                   const isJoining = tag === 'JOINING';
-                  const isRepeat = tag === 'REPEAT' || tag === 'UPDATED';
+                  const isRepeat = tag === 'REPEAT' || tag === 'UPDATED' || tag === 'REACTIVATED';
                   return (
                     <div
                       key={n.id}
@@ -765,7 +771,12 @@ const NotificationCenter = memo(function NotificationCenter({
 
                         {!isJoining && isRepeat && n.prevPv > 0 && n.addedPv > 0 && (
                           <span className="rp-nc-delta">
-                            +{formatCompactIndian(n.addedPv)} PV added ({formatNumber(n.prevPv)} → {formatNumber(n.pv)} PV)
+                            Previous {formatNumber(n.prevPv)} PV + {formatCompactIndian(n.addedPv)} PV (Purchase #{n.purchaseNo || 2}) = Total {formatNumber(n.pv)} PV
+                          </span>
+                        )}
+                        {!isJoining && n.isReactivation && (
+                          <span className="rp-nc-delta">
+                            Terminated ? Active Reactivation ? {formatNumber(n.pv)} PV
                           </span>
                         )}
 
@@ -1106,15 +1117,25 @@ export default function ReportsTab({
   }, [buyerId, apiRoot, buildAuthHeaders, commitNotifs]);
 
   // Initial load + gentle background sync of server alerts
+  const fetchServerAlertsRef = useRef(fetchServerAlerts);
+  fetchServerAlertsRef.current = fetchServerAlerts;
+  const lastAlertPollRef = useRef(0);
+
   useEffect(() => {
     if (!buyerId) return undefined;
-    fetchServerAlerts();
+    const runAlerts = () => {
+      const now = Date.now();
+      if (now - lastAlertPollRef.current < 12000) return;
+      lastAlertPollRef.current = now;
+      fetchServerAlertsRef.current?.();
+    };
+    runAlerts();
     const id = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      fetchServerAlerts();
+      runAlerts();
     }, ALERTS_POLL_MS);
     return () => clearInterval(id);
-  }, [buyerId, fetchServerAlerts]);
+  }, [buyerId]);
 
   // Real-time Socket.IO listener for instant push when a bill or new joining happens
   useEffect(() => {
@@ -1448,23 +1469,36 @@ export default function ReportsTab({
     };
   }, [cacheBucketKey, loadMatrix]);
 
+  const loadMatrixRef = useRef(loadMatrix);
+  loadMatrixRef.current = loadMatrix;
+  const lastCrawlPollRef = useRef(0);
+
   useEffect(() => {
     const wasRunning = prevCrawlRunningRef.current;
     prevCrawlRunningRef.current = crawlRunning;
 
+    const triggerSilentRefresh = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastCrawlPollRef.current < 15000) return;
+      lastCrawlPollRef.current = now;
+      loadMatrixRef.current?.({ pageNum: 1, append: false, silent: true });
+      if (now - lastAlertPollRef.current >= 12000) {
+        lastAlertPollRef.current = now;
+        fetchServerAlertsRef.current?.();
+      }
+    };
+
     if (wasRunning && !crawlRunning && buyerId && !connectionBroken) {
-      loadMatrix({ pageNum: 1, append: false, silent: true });
-      fetchServerAlerts();
+      triggerSilentRefresh(true);
     }
     if (!crawlRunning || !buyerId || connectionBroken) return undefined;
 
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      loadMatrix({ pageNum: 1, append: false, silent: true });
-      fetchServerAlerts();
+      triggerSilentRefresh(false);
     }, CRAWL_POLL_MS);
     return () => clearInterval(timer);
-  }, [crawlRunning, buyerId, connectionBroken, loadMatrix, fetchServerAlerts]);
+  }, [crawlRunning, buyerId, connectionBroken]);
 
   /* ---------------- months ---------------- */
 

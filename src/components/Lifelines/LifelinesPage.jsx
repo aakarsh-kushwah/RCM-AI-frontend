@@ -135,7 +135,7 @@ async function callLiveCheck(buyerId) {
 
 async function fetchOverviewForMonth(buyerId, monthKey, isPastMonth, { forceRefresh = false } = {}) {
   if (!isPastMonth && typeof getLifelinesOverview === 'function') {
-    return getLifelinesOverview(buyerId, { forceRefresh });
+    return getLifelinesOverview(buyerId, '', { forceRefresh });
   }
   return fetchLifelinesJson(`/lifelines/overview/${encodeURIComponent(buyerId)}?monthKey=${encodeURIComponent(toCleanMonthKey(monthKey))}`);
 }
@@ -558,9 +558,26 @@ export default function LifelinesPage() {
         return null;
       } catch (e) {
         if (sid === sessionRef.current) {
-          setOverview(null);
           if (e.status === 401) {
+            setOverview(null);
             handleSessionExpired();
+          } else if (e.status === 504 || e.status === 502 || e.status === 503 || !e.status) {
+            // Transient cold-start or gateway delay: keep existing data & retry silently once
+            const stale = overviewCacheRef.current.get(cacheKey);
+            if (stale?.data) setOverview(stale.data);
+            setTimeout(() => {
+              if (sid === sessionRef.current) {
+                fetchOverviewForMonth(id, mKey, isPast, { forceRefresh: false })
+                  .then((retryJson) => {
+                    if (sid === sessionRef.current && retryJson?.success && retryJson.data) {
+                      overviewCacheRef.current.set(cacheKey, { at: Date.now(), data: retryJson.data });
+                      setOverview(retryJson.data);
+                      setLoadError('');
+                    }
+                  })
+                  .catch(() => {});
+              }
+            }, 2200);
           } else if (e.status !== 429) {
             setLoadError('Could not load your latest data. Pull down to try again.');
           }
@@ -702,17 +719,18 @@ export default function LifelinesPage() {
 
       try {
         if (!skipLiveCheck && !isPast) {
-          const liveRes = await verifyLiveOnVisit(id, sid);
-          if (sid !== sessionRef.current) return;
-          if (liveRes?.sessionExpired) {
-            setBooting(false);
-            return;
-          }
+          verifyLiveOnVisit(id, sid)
+            .then((liveRes) => {
+              if (sid === sessionRef.current && liveRes?.sessionExpired) setBooting(false);
+            })
+            .catch(() => {});
         }
-        await loadOverview(id, mKey, isPast, sid, { force: true });
+        await loadOverview(id, mKey, isPast, sid, { force: Boolean(skipLiveCheck) });
         if (sid !== sessionRef.current) return;
 
-        await loadPurchasers(id, mKey, sid, { force: true });
+        // Unblock dashboard immediately once overview is ready; fetch purchasers non-blockingly
+        if (sid === sessionRef.current) setBooting(false);
+        loadPurchasers(id, mKey, sid, { force: false }).catch(() => {});
       } finally {
         if (loadAllInflightRef.current === runPromise) {
           loadAllInflightRef.current = null;
