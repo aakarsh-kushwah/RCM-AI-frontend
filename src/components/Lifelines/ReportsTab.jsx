@@ -1449,6 +1449,9 @@ export default function ReportsTab({
     }
   }, [buyerId, checkingLive, apiRoot, buildAuthHeaders, fetchServerAlerts, loadMatrix]);
 
+  const loadMatrixRef = useRef(loadMatrix);
+  loadMatrixRef.current = loadMatrix;
+
   useEffect(() => {
     setConnectionBroken(false);
     const cached = modeCacheRef.current.get(cacheBucketKey);
@@ -1458,19 +1461,18 @@ export default function ReportsTab({
       setServerHasMore(typeof cached.hasMore === 'boolean' ? cached.hasMore : true);
       setFetchError('');
       setLoading(false);
-      loadMatrix({ pageNum: 1, append: false, silent: true });
+      if (Date.now() - Number(cached.at || 0) >= 30000) {
+        loadMatrixRef.current?.({ pageNum: 1, append: false, silent: true });
+      }
     } else {
       setRows([]);
       setServerHasMore(true);
-      loadMatrix({ pageNum: 1, append: false, silent: false });
+      loadMatrixRef.current?.({ pageNum: 1, append: false, silent: false });
     }
     return () => {
       if (abortRef.current) abortRef.current.abort();
     };
-  }, [cacheBucketKey, loadMatrix]);
-
-  const loadMatrixRef = useRef(loadMatrix);
-  loadMatrixRef.current = loadMatrix;
+  }, [cacheBucketKey]);
   const lastCrawlPollRef = useRef(0);
 
   useEffect(() => {
