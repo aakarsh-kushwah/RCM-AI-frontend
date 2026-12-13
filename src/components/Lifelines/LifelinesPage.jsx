@@ -549,9 +549,48 @@ export default function LifelinesPage() {
         const json = await fetchOverviewForMonth(id, mKey, isPast, { forceRefresh: force });
         if (sid !== sessionRef.current) return null;
         if (json?.success && json.data) {
-          overviewCacheRef.current.set(cacheKey, { at: Date.now(), data: json.data });
-          setOverview(json.data);
+          const isWarming = Boolean(json.warming || json.data?.warming);
+          if (!isWarming) {
+            overviewCacheRef.current.set(cacheKey, { at: Date.now(), data: json.data });
+          }
+          setOverview((prev) => {
+            if (isWarming && prev && !prev.warming && Number(prev.total_pv ?? prev.totals?.totalPv ?? 0) > 0) {
+              return prev;
+            }
+            return json.data;
+          });
           if (!isPast && json.data?.crawl?.running) setSyncing(true);
+          if (isWarming) {
+            const pollWarmOverview = (attempt) => {
+              if (attempt > 4) return;
+              setTimeout(async () => {
+                if (sid !== sessionRef.current) return;
+                try {
+                  const nextJson = await fetchOverviewForMonth(id, mKey, isPast, { forceRefresh: false });
+                  if (sid !== sessionRef.current) return;
+                  if (nextJson?.success && nextJson.data) {
+                    const stillWarming = Boolean(nextJson.warming || nextJson.data?.warming);
+                    if (!stillWarming) {
+                      overviewCacheRef.current.set(cacheKey, { at: Date.now(), data: nextJson.data });
+                      setOverview(nextJson.data);
+                      if (!isPast) setSyncing(Boolean(nextJson.data?.crawl?.running));
+                      setLoadError('');
+                      return;
+                    }
+                    setOverview((prev) => (
+                      prev && !prev.warming && Number(prev.total_pv ?? prev.totals?.totalPv ?? 0) > 0
+                        ? prev
+                        : nextJson.data
+                    ));
+                  }
+                } catch {
+                  // ignore transient retry error
+                }
+                pollWarmOverview(attempt + 1);
+              }, attempt === 1 ? 2200 : 3000);
+            };
+            pollWarmOverview(1);
+          }
           return json.data;
         }
         setOverview(null);
