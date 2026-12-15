@@ -134,8 +134,11 @@ const logoutLifelines = async () => {
 };
 
 const getLifelinesOverview = (buyerId, monthKey, opts) => {
-  const qs = monthKey ? `?monthKey=${encodeURIComponent(monthKey)}` : '';
-  return defaultApi.get(`/overview/${buyerId}${qs}`, opts);
+  const isOptsObj = monthKey && typeof monthKey === 'object';
+  const resolvedMonth = isOptsObj ? '' : String(monthKey || '').trim();
+  const resolvedOpts = isOptsObj ? monthKey : opts;
+  const qs = resolvedMonth ? `?monthKey=${encodeURIComponent(resolvedMonth)}` : '';
+  return defaultApi.get(`/overview/${buyerId}${qs}`, resolvedOpts);
 };
 
 const getActivePurchasers = (buyerId, { monthKey, leg, page = 1, limit = 5000 } = {}, opts) => {

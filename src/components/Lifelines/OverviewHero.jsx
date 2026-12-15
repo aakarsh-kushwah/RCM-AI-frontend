@@ -373,6 +373,25 @@ export function OverviewBody({
           <div className="l">Total members</div>
           <div className="v">{formatNumber(totalTeamCount)}</div>
           <div className="n">{crawlRunning ? 'Your group is still updating live…' : 'Everyone across all your legs.'}</div>
+          {legCards.length > 0 && (
+            <div className="ll-ap-pills">
+              {legCards.map((lg, i) => {
+                const letter = lg.leg || String.fromCharCode(65 + i);
+                const legMembers = Number(lg.total_members ?? lg.members ?? 0);
+                return (
+                  <button
+                    key={lg.head_id || lg.buyer_id || letter}
+                    type="button"
+                    className="ll-ap-pill"
+                    onClick={onOpenTree}
+                    title={`Open Leg ${letter} in Your Group`}
+                  >
+                    Leg {letter}: {formatNumber(legMembers)}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 

@@ -853,6 +853,53 @@ export default function LifelinesPage() {
     const t = setTimeout(() => { visitedRef.current[activeTab] = true; setGate(false); }, MIN_LOADER_MS);
     return () => clearTimeout(t);
   }, [activeTab, activeBuyerId]);
+  // Live background polling while tree crawl is running so counts increment smoothly in real time
+  useEffect(() => {
+    if (!activeBuyerId || isViewingPastMonth) return undefined;
+    let cancelled = false;
+    let inflight = false;
+    let tickCount = 0;
+
+    const pollLiveProgress = async () => {
+      if (cancelled || inflight) return;
+      inflight = true;
+      tickCount += 1;
+      try {
+        const stJson = await fetchLifelinesJson(`/lifelines/status/${encodeURIComponent(activeBuyerId)}`);
+        if (cancelled) return;
+        const crawl = stJson?.data?.crawl || null;
+        const isRunning = Boolean(crawl?.running);
+        setSyncing(isRunning);
+
+        if (isRunning || tickCount === 1) {
+          const ovJson = await fetchLifelinesJson(
+            `/lifelines/overview/${encodeURIComponent(activeBuyerId)}?monthKey=${encodeURIComponent(toCleanMonthKey(monthKey))}`
+          );
+          if (!cancelled && ovJson?.success && ovJson.data) {
+            const merged = crawl ? { ...ovJson.data, crawl } : ovJson.data;
+            overviewCacheRef.current.set(`${activeBuyerId}:${monthKey}:0`, { at: Date.now(), data: merged });
+            setOverview(merged);
+            if (tickCount % 3 === 0) {
+              setTreeRefreshToken((t) => t + 1);
+            }
+          }
+        } else if (crawl && !isRunning) {
+          handleSyncComplete();
+        }
+      } catch {
+        // ignore transient polling error
+      } finally {
+        inflight = false;
+      }
+    };
+
+    pollLiveProgress();
+    const timer = setInterval(pollLiveProgress, 6000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [activeBuyerId, isViewingPastMonth, monthKey, handleSyncComplete]);
 
   const doRefresh = useCallback(async () => {
     if (!activeIdRef.current || refreshingRef.current) return;
