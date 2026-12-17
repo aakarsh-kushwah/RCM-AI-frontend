@@ -36,7 +36,7 @@ import './LoginPage.css';
 const INTRO_KEY = 'td_intro_seen_v1';
 const INTRO_MS = 2900; // how long the splash plays
 const EXIT_MS = 900; // splash dissolve time (keep in sync with CSS)
-const REQUEST_TIMEOUT_MS = 15000;
+const REQUEST_TIMEOUT_MS = 30000;
 const DEFAULT_REDIRECT = '/dashboard';
 const FALLBACK_API = 'http://localhost:5000';
 
