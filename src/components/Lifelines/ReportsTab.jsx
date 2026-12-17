@@ -1299,7 +1299,8 @@ export default function ReportsTab({
 
       const cleanRoot = String(apiRoot || '/api').replace(/\/+$/, '');
       const cleanMonth = String(monthKey || '').trim();
-      const activeLegParam = legFilter && legFilter !== 'all' ? String(legFilter).trim().toUpperCase() : '';
+      const isClientLegFilter = screenMode === 'active';
+      const activeLegParam = !isClientLegFilter && legFilter && legFilter !== 'all' ? String(legFilter).trim().toUpperCase() : '';
       const bucketKey = `${buyerId}|${cleanMonth}|${activeLegParam || 'ALL'}|${effectiveServerQuery}`;
 
       if (abortRef.current) abortRef.current.abort();

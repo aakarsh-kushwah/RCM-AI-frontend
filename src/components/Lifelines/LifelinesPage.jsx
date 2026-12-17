@@ -538,6 +538,15 @@ export default function LifelinesPage() {
         }
         return cached.data;
       }
+      try {
+        const snapRaw = localStorage.getItem('rcm_ov_snap_' + cacheKey);
+        if (snapRaw) {
+          const snap = JSON.parse(snapRaw);
+          if (snap?.data && Number(snap.data.total_pv ?? snap.data.totals?.totalPv ?? 0) > 0) {
+            setOverview((prev) => (prev && Number(prev.total_pv ?? prev.totals?.totalPv ?? 0) > 0 ? prev : snap.data));
+          }
+        }
+      } catch (e) {}
       const existingPromise = overviewInflightRef.current.get(cacheKey);
       if (existingPromise) {
         return existingPromise;
@@ -552,6 +561,7 @@ export default function LifelinesPage() {
           const isWarming = Boolean(json.warming || json.data?.warming);
           if (!isWarming) {
             overviewCacheRef.current.set(cacheKey, { at: Date.now(), data: json.data });
+            try { localStorage.setItem('rcm_ov_snap_' + cacheKey, JSON.stringify({ at: Date.now(), data: json.data })); } catch (e) {}
           }
           setOverview((prev) => {
             if (isWarming && prev && !prev.warming && Number(prev.total_pv ?? prev.totals?.totalPv ?? 0) > 0) {
@@ -860,18 +870,39 @@ export default function LifelinesPage() {
     let inflight = false;
     let tickCount = 0;
 
+    let timer = null;
+    let wasRunning = false;
+
+    const scheduleNext = (delayMs) => {
+      if (cancelled) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(pollLiveProgress, delayMs);
+    };
+
     const pollLiveProgress = async () => {
       if (cancelled || inflight) return;
+      if (typeof document !== 'undefined' && document.hidden) {
+        scheduleNext(15000);
+        return;
+      }
       inflight = true;
       tickCount += 1;
+      let isRunning = false;
       try {
         const stJson = await fetchLifelinesJson(`/lifelines/status/${encodeURIComponent(activeBuyerId)}`);
         if (cancelled) return;
         const crawl = stJson?.data?.crawl || null;
-        const isRunning = Boolean(crawl?.running);
+        isRunning = Boolean(crawl?.running);
         setSyncing(isRunning);
 
-        if (isRunning || tickCount === 1) {
+        if (crawl) {
+          setOverview((prev) => (prev ? { ...prev, crawl } : prev));
+        }
+
+        const justFinished = wasRunning && !isRunning;
+        wasRunning = isRunning;
+
+        if ((isRunning && tickCount % 3 === 1) || justFinished) {
           const ovJson = await fetchLifelinesJson(
             `/lifelines/overview/${encodeURIComponent(activeBuyerId)}?monthKey=${encodeURIComponent(toCleanMonthKey(monthKey))}`
           );
@@ -879,25 +910,25 @@ export default function LifelinesPage() {
             const merged = crawl ? { ...ovJson.data, crawl } : ovJson.data;
             overviewCacheRef.current.set(`${activeBuyerId}:${monthKey}:0`, { at: Date.now(), data: merged });
             setOverview(merged);
-            if (tickCount % 3 === 0) {
-              setTreeRefreshToken((t) => t + 1);
-            }
+            setTreeRefreshToken((t) => t + 1);
           }
-        } else if (crawl && !isRunning) {
+        }
+
+        if (justFinished) {
           handleSyncComplete();
         }
       } catch {
         // ignore transient polling error
       } finally {
         inflight = false;
+        scheduleNext(isRunning ? 10000 : 45000);
       }
     };
 
-    pollLiveProgress();
-    const timer = setInterval(pollLiveProgress, 6000);
+    scheduleNext(3500);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      if (timer) clearTimeout(timer);
     };
   }, [activeBuyerId, isViewingPastMonth, monthKey, handleSyncComplete]);
 
