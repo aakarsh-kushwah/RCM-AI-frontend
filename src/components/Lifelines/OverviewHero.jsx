@@ -22,17 +22,23 @@ const prefersReducedMotion = () =>
   typeof window.matchMedia === 'function' &&
   window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-/** Smoothly counts from the previous value to the new one (cubic ease-out). */
-function useCountUp(target, ms = 1100) {
-  const [val, setVal] = useState(target);
-  const fromRef = useRef(target);
+const safeNum = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+};
+
+/** Smoothly counts from the previous value to the new one (instant when delta is 0 or initial). */
+function useCountUp(target, ms = 600) {
+  const cleanTarget = safeNum(target);
+  const [val, setVal] = useState(cleanTarget);
+  const fromRef = useRef(cleanTarget);
 
   useEffect(() => {
     const from = fromRef.current;
-    if (from === target) return undefined;
-    if (prefersReducedMotion()) {
-      fromRef.current = target;
-      setVal(target);
+    if (from === cleanTarget) return undefined;
+    if (prefersReducedMotion() || from === 0 || Math.abs(cleanTarget - from) < 1) {
+      fromRef.current = cleanTarget;
+      setVal(cleanTarget);
       return undefined;
     }
     let raf;
@@ -40,15 +46,15 @@ function useCountUp(target, ms = 1100) {
     const tick = (now) => {
       const p = Math.min(1, (now - t0) / ms);
       const eased = 1 - Math.pow(1 - p, 3);
-      const v = from + (target - from) * eased;
+      const v = from + (cleanTarget - from) * eased;
       fromRef.current = v;
       setVal(v);
       if (p < 1) raf = requestAnimationFrame(tick);
-      else fromRef.current = target;
+      else fromRef.current = cleanTarget;
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [target, ms]);
+  }, [cleanTarget, ms]);
 
   return val;
 }
@@ -97,8 +103,10 @@ export function OverviewHero({
   formatKyc,
   formatJoinDate
 }) {
-  const counted = useCountUp(pv);
-  const shown = Math.abs(counted - pv) < 0.5 ? pv : Math.round(counted);
+  const numericPv = safeNum(pv);
+  const numericAmt = safeNum(amt);
+  const counted = useCountUp(numericPv);
+  const shown = Math.abs(counted - numericPv) < 0.5 ? numericPv : Math.round(counted);
   const [intPart, decPart] = formatNumber(shown).split('.');
   const chars = Math.max(6, intPart.length + 1);
 
@@ -115,7 +123,7 @@ export function OverviewHero({
   ].filter(Boolean);
 
   const name = booting && !identity.name ? 'Loading…' : identity.name || (buyerId ? `Leader #${buyerId}` : 'Not connected');
-  const showCompact = pv >= 1e5;
+  const showCompact = numericPv >= 1e5;
 
   return (
     <header className="llh-card">
@@ -167,10 +175,10 @@ export function OverviewHero({
 
         <div className="llh-pv-sub">
           {showCompact && (
-            <span className="llh-compact">≈ {formatCompactIndian(pv, { compactFrom: 1e5 })} PV</span>
+            <span className="llh-compact">≈ {formatCompactIndian(numericPv, { compactFrom: 1e5 })} PV</span>
           )}
           <span className="llh-amt">
-            <b>₹ {formatNumber(amt)}</b> team purchase
+            <b>₹ {formatNumber(numericAmt)}</b> team purchase
           </span>
         </div>
 
@@ -242,7 +250,12 @@ export function OverviewBody({
   formatMonthKeyLabel
 }) {
   const monthLbl = formatMonthKeyLabel(monthKey);
-  const legCards = useMemo(() => directLegs || [], [directLegs]);
+  const legCards = useMemo(() => (Array.isArray(directLegs) ? directLegs : []), [directLegs]);
+  const safeActive = safeNum(activeCount);
+  const safeInactive = safeNum(inactiveCount);
+  const safeTerminated = safeNum(terminatedCount);
+  const totalForHealth = safeActive + safeInactive + safeTerminated;
+  const computedActivePct = totalForHealth > 0 ? safeNum(activePct) : 0;
 
   return (
     <div className="ll-body">
@@ -271,8 +284,8 @@ export function OverviewBody({
             legCards.map((leg, i) => {
               const letter = leg.leg || String.fromCharCode(65 + i);
               const headId = leg.head_id || leg.buyer_id;
-              const legPv = leg.total_leg_subtree_pv ?? leg.pv ?? 0;
-              const legAmt = leg.total_leg_repurchase_amt ?? leg.repurchase_amt ?? 0;
+              const legPv = safeNum(leg.total_leg_subtree_pv ?? leg.pv ?? 0);
+              const legAmt = safeNum(leg.total_leg_repurchase_amt ?? leg.repurchase_amt ?? 0);
               const pin = String(leg.highest_pin || '').trim();
               const showPin = pin && pin.toUpperCase() !== 'ASSOCIATE BUYER';
               const legName = leg.head_name || leg.name || `ID ${headId}`;
@@ -303,7 +316,7 @@ export function OverviewBody({
                     <div className="ll-leg-who">
                       <div className="ll-leg-name">{legName}</div>
                       <div className="ll-leg-meta">
-                        ID {headId} • {formatNumber(leg.active_purchasers ?? leg.active_members ?? 0)} buyers
+                        ID {headId} • {formatNumber(safeNum(leg.active_purchasers ?? leg.active_members ?? 0))} buyers
                       </div>
                       {showPin && <span className="ll-chip g ll-leg-pin">{pin}</span>}
                     </div>
@@ -328,11 +341,11 @@ export function OverviewBody({
           </div>
           <div className="l">Your self PV</div>
           <div className="v">
-            {formatNumber(selfPurchasePv)}
+            {formatNumber(safeNum(selfPurchasePv))}
             <small>PV</small>
           </div>
           <div className="n">PV from your own purchases in {monthLbl}.</div>
-          <div className="rs">₹ {formatNumber(selfRepurchaseAmt)} spent by you</div>
+          <div className="rs">₹ {formatNumber(safeNum(selfRepurchaseAmt))} spent by you</div>
         </div>
 
         <div className="ll-card ll-stat">
@@ -350,12 +363,12 @@ export function OverviewBody({
             </button>
           </div>
           <div className="l">Active purchasers</div>
-          <div className="v ok">{formatNumber(activeCount)}</div>
+          <div className="v ok">{formatNumber(safeActive)}</div>
           <div className="n">Tap a leg to see its buyers in {monthLbl}.</div>
           <div className="ll-ap-pills">
-            {(activePurchasersByLeg || []).map((lg) => (
+            {(Array.isArray(activePurchasersByLeg) ? activePurchasersByLeg : []).map((lg) => (
               <button key={lg.leg} type="button" className="ll-ap-pill" onClick={() => onOpenPurchasers(lg.leg)}>
-                Leg {lg.leg}: {formatNumber(lg.active_purchasers)}
+                Leg {lg.leg}: {formatNumber(safeNum(lg.active_purchasers))}
               </button>
             ))}
             {selfPurchased && (
@@ -371,13 +384,13 @@ export function OverviewBody({
             <Users size={19} />
           </div>
           <div className="l">Total members</div>
-          <div className="v">{formatNumber(totalTeamCount)}</div>
+          <div className="v">{formatNumber(safeNum(totalTeamCount))}</div>
           <div className="n">{crawlRunning ? 'Your group is still updating live…' : 'Everyone across all your legs.'}</div>
           {legCards.length > 0 && (
             <div className="ll-ap-pills">
               {legCards.map((lg, i) => {
                 const letter = lg.leg || String.fromCharCode(65 + i);
-                const legMembers = Number(lg.total_members ?? lg.members ?? 0);
+                const legMembers = safeNum(lg.total_members ?? lg.members ?? 0);
                 return (
                   <button
                     key={lg.head_id || lg.buyer_id || letter}
@@ -402,9 +415,9 @@ export function OverviewBody({
             <h3>Group health</h3>
             <p>How your members are split between buying, idle and terminated.</p>
           </div>
-          <span className="ll-chip gold">{activePct}% active</span>
+          <span className="ll-chip gold">{computedActivePct}% active</span>
         </div>
-        <HealthBar active={activeCount} inactive={inactiveCount} terminated={terminatedCount} />
+        <HealthBar active={safeActive} inactive={safeInactive} terminated={safeTerminated} />
       </div>
     </div>
   );

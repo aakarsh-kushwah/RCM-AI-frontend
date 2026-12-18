@@ -79,6 +79,19 @@ const store = {
   del: (k) => { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } }
 };
 
+function readOverviewSnap(id, mKey, isPast = false) {
+  if (!id || !mKey) return null;
+  try {
+    const raw = store.get('rcm_ov_snap_' + id + ':' + mKey + ':' + (isPast ? 1 : 0));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.data && Number(parsed.data.total_pv ?? parsed.data.totals?.totalPv ?? 0) > 0) {
+      return parsed.data;
+    }
+  } catch (e) {}
+  return null;
+}
+
 function getApiRoot() {
   const base = lifelinesApi.API_BASE || process.env.REACT_APP_API_URL || '';
   const cleanBase = String(base).replace(/\/+$/, '');
@@ -447,13 +460,14 @@ export default function LifelinesPage() {
   const [formError, setFormError] = useState('');
   const [isConnecting, setIsConnecting] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [booting, setBooting] = useState(Boolean(initialId));
+  const [initialOv] = useState(() => readOverviewSnap(initialId, currentMonthKey, false));
+  const [booting, setBooting] = useState(Boolean(initialId) && !initialOv);
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
   const [noticeType, setNoticeType] = useState('error');
   const [setupPendingInfo, setSetupPendingInfo] = useState(null);
 
-  const [overview, setOverview] = useState(null);
+  const [overview, setOverview] = useState(() => initialOv);
   const [activeTab, setActiveTab] = useState('overview');
   const [selectedLeg, setSelectedLeg] = useState('all');
   const [treeRefreshToken, setTreeRefreshToken] = useState(0);
@@ -470,7 +484,7 @@ export default function LifelinesPage() {
 
   const [purchasersPayload, setPurchasersPayload] = useState(EMPTY_PURCHASERS_PAYLOAD);
 
-  const [gate, setGate] = useState(Boolean(initialId));
+  const [gate, setGate] = useState(Boolean(initialId) && !initialOv);
   const [pull, setPull] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -564,8 +578,10 @@ export default function LifelinesPage() {
             try { localStorage.setItem('rcm_ov_snap_' + cacheKey, JSON.stringify({ at: Date.now(), data: json.data })); } catch (e) {}
           }
           setOverview((prev) => {
-            if (isWarming && prev && !prev.warming && Number(prev.total_pv ?? prev.totals?.totalPv ?? 0) > 0) {
-              return prev;
+            const nextPv = Number(json.data.total_pv ?? json.data.totals?.totalPv ?? 0);
+            const prevPv = Number(prev?.total_pv ?? prev?.totals?.totalPv ?? 0);
+            if ((isWarming || nextPv <= 0) && prev && prevPv > 0 && !isPast) {
+              return { ...prev, crawl: json.data.crawl || prev.crawl };
             }
             return json.data;
           });
@@ -762,9 +778,10 @@ export default function LifelinesPage() {
 
     const runPromise = (async () => {
       setLoadError('');
-      setBooting(true);
+      const hasVisibleOv = Boolean(overviewCacheRef.current.size > 0 || readOverviewSnap(id, mKey, isPast));
+      if (!hasVisibleOv) setBooting(true);
       loadedPurchasersKeyRef.current = '';
-      overviewCacheRef.current.clear();
+      if (skipLiveCheck) overviewCacheRef.current.clear();
 
       try {
         if (!skipLiveCheck && !isPast) {
@@ -872,6 +889,7 @@ export default function LifelinesPage() {
 
     let timer = null;
     let wasRunning = false;
+    let failCount = 0;
 
     const scheduleNext = (delayMs) => {
       if (cancelled) return;
@@ -882,15 +900,17 @@ export default function LifelinesPage() {
     const pollLiveProgress = async () => {
       if (cancelled || inflight) return;
       if (typeof document !== 'undefined' && document.hidden) {
-        scheduleNext(15000);
+        scheduleNext(20000);
         return;
       }
       inflight = true;
       tickCount += 1;
       let isRunning = false;
+      let nextDelay = 45000;
       try {
         const stJson = await fetchLifelinesJson(`/lifelines/status/${encodeURIComponent(activeBuyerId)}`);
         if (cancelled) return;
+        failCount = 0;
         const crawl = stJson?.data?.crawl || null;
         isRunning = Boolean(crawl?.running);
         setSyncing(isRunning);
@@ -907,28 +927,48 @@ export default function LifelinesPage() {
             `/lifelines/overview/${encodeURIComponent(activeBuyerId)}?monthKey=${encodeURIComponent(toCleanMonthKey(monthKey))}`
           );
           if (!cancelled && ovJson?.success && ovJson.data) {
-            const merged = crawl ? { ...ovJson.data, crawl } : ovJson.data;
-            overviewCacheRef.current.set(`${activeBuyerId}:${monthKey}:0`, { at: Date.now(), data: merged });
-            setOverview(merged);
-            setTreeRefreshToken((t) => t + 1);
+            const nextPv = Number(ovJson.data.total_pv ?? ovJson.data.totals?.totalPv ?? 0);
+            if (nextPv > 0) {
+              const merged = crawl ? { ...ovJson.data, crawl } : ovJson.data;
+              overviewCacheRef.current.set(`${activeBuyerId}:${monthKey}:0`, { at: Date.now(), data: merged });
+              store.set('rcm_ov_snap_' + activeBuyerId + ':' + monthKey + ':0', JSON.stringify({ at: Date.now(), data: merged }));
+              setOverview(merged);
+              setTreeRefreshToken((t) => t + 1);
+            }
           }
+          // Keep leg purchasers in sync during live crawl
+          loadPurchasers(activeBuyerId, monthKey, sessionRef.current, { force: true }).catch(() => {});
         }
 
         if (justFinished) {
           handleSyncComplete();
         }
+        nextDelay = isRunning ? 12000 : 45000;
       } catch {
-        // ignore transient polling error
+        failCount = Math.min(failCount + 1, 3);
+        nextDelay = Math.min(45000 + failCount * 15000, 90000);
       } finally {
         inflight = false;
-        scheduleNext(isRunning ? 10000 : 45000);
+        scheduleNext(nextDelay);
       }
     };
+
+    const onWake = () => {
+      if (typeof document !== 'undefined' && !document.hidden && !cancelled) {
+        scheduleNext(600);
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onWake);
+    }
 
     scheduleNext(3500);
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onWake);
+      }
     };
   }, [activeBuyerId, isViewingPastMonth, monthKey, handleSyncComplete]);
 

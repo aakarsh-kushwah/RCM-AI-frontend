@@ -5,16 +5,16 @@ import axios from 'axios';
 // ---------------------------------------------------------------------------
 const TOKEN_KEY = 'rcm_lifelines_token';
 const rawBase = process.env.REACT_APP_API_URL || 'http://localhost:5000/api';
-const API_BASE = rawBase.endsWith('/api') ? rawBase : `${rawBase.replace(/\/+$/, '')}/api`;
+export const API_BASE = rawBase.endsWith('/api') ? rawBase : `${rawBase.replace(/\/+$/, '')}/api`;
 
 const DEFAULT_TIMEOUT_MS = 30000;
 const SYNC_TIMEOUT_MS = 60000;
-const LIVE_CHECK_TIMEOUT_MS = 9000;
+const LIVE_CHECK_TIMEOUT_MS = 12000;
 const ADMIN_TIMEOUT_MS = 60000;
 const MAX_RETRIES = 2;
 const RETRY_BASE_MS = 400;
 const RETRY_MAX_MS = 4000;
-const DEFAULT_CACHE_TTL_MS = 20000;
+const DEFAULT_CACHE_TTL_MS = 15000;
 const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
 
 const PATHS = {
@@ -69,7 +69,10 @@ export const api = axios.create({
 
 api.interceptors.request.use((config) => {
   const token = getLifelinesToken();
-  if (token) config.headers['x-lifelines-token'] = token;
+  if (token) {
+    config.headers['x-lifelines-token'] = token;
+    config.headers.Authorization = `Bearer ${token}`;
+  }
   return config;
 });
 
@@ -98,10 +101,13 @@ function normalizeError(error) {
   const status = error?.response?.status || 0;
   const data = error?.response?.data || null;
   const canceled = axios.isCancel(error);
+  const isTimeout = error?.code === 'ECONNABORTED';
   const message = canceled
     ? 'Request cancelled'
-    : data?.message
-      || (!error?.response ? 'Network problem. Please check your connection.' : `Request failed (${status})`);
+    : isTimeout
+      ? 'The server took too long to respond. Please try again.'
+      : data?.message
+        || (!error?.response ? 'Network problem. Please check your connection.' : `Request failed (${status})`);
 
   const err = new Error(message);
   err.isLifelinesError = true;
@@ -240,11 +246,23 @@ export const liveCheckLifelines = (buyerId, opts) =>
   get(`${PATHS.liveCheck}/${enc(buyerId)}`, {
     ...opts,
     noRetry: true,
+    cacheTtlMs: 0,
     timeout: opts?.timeout || LIVE_CHECK_TIMEOUT_MS
   });
 
-export const getLifelinesOverview = (buyerId, opts) =>
-  get(`${PATHS.overview}/${enc(buyerId)}`, opts);
+export const getLifelinesOverview = (buyerId, monthKeyOrOpts = {}, maybeOpts = {}) => {
+  const isStringMonth = typeof monthKeyOrOpts === 'string';
+  const monthKey = isStringMonth ? monthKeyOrOpts.trim() : '';
+  const opts = isStringMonth ? (maybeOpts || {}) : (monthKeyOrOpts || {});
+  const params = {
+    ...(opts.params || {}),
+    ...(monthKey ? { monthKey } : {})
+  };
+  return get(`${PATHS.overview}/${enc(buyerId)}`, {
+    ...opts,
+    params: Object.keys(params).length ? params : undefined
+  });
+};
 
 export const getActivePurchasers = (
   buyerId,

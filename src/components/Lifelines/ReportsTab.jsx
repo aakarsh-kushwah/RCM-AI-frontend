@@ -1280,9 +1280,10 @@ export default function ReportsTab({
   }, [screenMode, serverQuery]);
 
   const cacheBucketKey = useMemo(() => {
-    const leg = legFilter && legFilter !== 'all' ? String(legFilter).trim().toUpperCase() : 'ALL';
+    const isClientLeg = screenMode === 'active';
+    const leg = !isClientLeg && legFilter && legFilter !== 'all' ? String(legFilter).trim().toUpperCase() : 'ALL';
     return `${buyerId}|${monthKey || ''}|${leg}|${effectiveServerQuery}`;
-  }, [buyerId, monthKey, legFilter, effectiveServerQuery]);
+  }, [buyerId, monthKey, screenMode, legFilter, effectiveServerQuery]);
 
   const loadMatrix = useCallback(
     async ({ pageNum = 1, append = false, silent = false } = {}) => {
@@ -1385,6 +1386,14 @@ export default function ReportsTab({
               hasMore: nextHasMore,
               at: Date.now()
             });
+            try {
+              if (!append && nextRows.length > 0 && pageNum === 1) {
+                window.localStorage.setItem(
+                  'rcm_rp_snap_' + bucketKey,
+                  JSON.stringify({ rows: nextRows.slice(0, 100), count: srvCount, hasMore: nextHasMore, at: Date.now() })
+                );
+              }
+            } catch {}
             return nextRows;
           });
           setTotalServerCount(srvCount);
@@ -1412,7 +1421,7 @@ export default function ReportsTab({
         }
       }
     },
-    [buyerId, monthKey, legFilter, effectiveServerQuery, apiRoot, buildAuthHeaders, onSessionExpired]
+    [buyerId, monthKey, screenMode, legFilter, effectiveServerQuery, apiRoot, buildAuthHeaders, onSessionExpired]
   );
 
   const triggerLiveAlertCheck = useCallback(async () => {
@@ -1455,14 +1464,26 @@ export default function ReportsTab({
 
   useEffect(() => {
     setConnectionBroken(false);
-    const cached = modeCacheRef.current.get(cacheBucketKey);
+    let cached = modeCacheRef.current.get(cacheBucketKey);
+    if (!cached && typeof window !== 'undefined') {
+      try {
+        const rawSnap = window.localStorage.getItem('rcm_rp_snap_' + cacheBucketKey);
+        if (rawSnap) {
+          const parsedSnap = JSON.parse(rawSnap);
+          if (parsedSnap && Array.isArray(parsedSnap.rows) && parsedSnap.rows.length > 0) {
+            cached = parsedSnap;
+            modeCacheRef.current.set(cacheBucketKey, parsedSnap);
+          }
+        }
+      } catch {}
+    }
     if (cached && Array.isArray(cached.rows) && cached.rows.length > 0) {
       setRows(cached.rows);
       setTotalServerCount(cached.count || cached.rows.length);
       setServerHasMore(typeof cached.hasMore === 'boolean' ? cached.hasMore : true);
       setFetchError('');
       setLoading(false);
-      if (Date.now() - Number(cached.at || 0) >= 30000) {
+      if (Date.now() - Number(cached.at || 0) >= 20000) {
         loadMatrixRef.current?.({ pageNum: 1, append: false, silent: true });
       }
     } else {
