@@ -85,8 +85,11 @@ function readOverviewSnap(id, mKey, isPast = false) {
     const raw = store.get('rcm_ov_snap_' + id + ':' + mKey + ':' + (isPast ? 1 : 0));
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (parsed && parsed.data && Number(parsed.data.total_pv ?? parsed.data.totals?.totalPv ?? 0) > 0) {
-      return parsed.data;
+    if (parsed && parsed.data) {
+      const d = parsed.data;
+      const pv = Number(d.total_pv ?? d.totals?.totalPv ?? 0);
+      const legsLen = Array.isArray(d.legs) ? d.legs.length : (Array.isArray(d.directLegs) ? d.directLegs.length : 0);
+      if (pv > 0 && legsLen > 0) return d;
     }
   } catch (e) {}
   return null;
@@ -556,8 +559,17 @@ export default function LifelinesPage() {
         const snapRaw = localStorage.getItem('rcm_ov_snap_' + cacheKey);
         if (snapRaw) {
           const snap = JSON.parse(snapRaw);
-          if (snap?.data && Number(snap.data.total_pv ?? snap.data.totals?.totalPv ?? 0) > 0) {
-            setOverview((prev) => (prev && Number(prev.total_pv ?? prev.totals?.totalPv ?? 0) > 0 ? prev : snap.data));
+          if (snap?.data) {
+            const sd = snap.data;
+            const sPv = Number(sd.total_pv ?? sd.totals?.totalPv ?? 0);
+            const sLegs = Array.isArray(sd.legs) ? sd.legs.length : (Array.isArray(sd.directLegs) ? sd.directLegs.length : 0);
+            if (sPv > 0 && sLegs > 0) {
+              setOverview((prev) => {
+                const pPv = Number(prev?.total_pv ?? prev?.totals?.totalPv ?? 0);
+                const pLegs = Array.isArray(prev?.legs) ? prev.legs.length : (Array.isArray(prev?.directLegs) ? prev.directLegs.length : 0);
+                return (prev && pPv > 0 && pLegs > 0) ? prev : sd;
+              });
+            }
           }
         }
       } catch (e) {}
@@ -579,9 +591,29 @@ export default function LifelinesPage() {
           }
           setOverview((prev) => {
             const nextPv = Number(json.data.total_pv ?? json.data.totals?.totalPv ?? 0);
+            const nextLegs = Array.isArray(json.data.legs) ? json.data.legs.length : (Array.isArray(json.data.directLegs) ? json.data.directLegs.length : 0);
             const prevPv = Number(prev?.total_pv ?? prev?.totals?.totalPv ?? 0);
-            if ((isWarming || nextPv <= 0) && prev && prevPv > 0 && !isPast) {
-              return { ...prev, crawl: json.data.crawl || prev.crawl };
+            const prevLegs = Array.isArray(prev?.legs) ? prev.legs.length : (Array.isArray(prev?.directLegs) ? prev.directLegs.length : 0);
+            const prevTeam = Number(prev?.total_team ?? prev?.totals?.totalMembers ?? 0);
+            const prevSelf = Number(prev?.self_pv ?? prev?.totals?.selfPv ?? 0);
+            const nextSelf = Number(json.data.self_pv ?? json.data.totals?.selfPv ?? 0);
+            const prevSelfAmt = Number(prev?.self_repurchase_amt ?? prev?.totals?.selfRepurchaseAmt ?? prev?.repurchase_amt ?? 0);
+            const nextSelfAmt = Number(json.data.self_repurchase_amt ?? json.data.totals?.selfRepurchaseAmt ?? json.data.repurchase_amt ?? 0);
+            if (!isPast && prev && prevPv > 0) {
+              if ((isWarming && prevTeam > 0) || nextPv <= 0 || (prevLegs > 0 && nextLegs === 0)) {
+                return { ...prev, crawl: json.data.crawl || prev.crawl };
+              }
+              if ((prevSelf > 0 && nextSelf <= 0) || (prevSelfAmt > 0 && nextSelfAmt <= 0)) {
+                const keptSelf = nextSelf > 0 ? nextSelf : prevSelf;
+                const keptSelfAmt = nextSelfAmt > 0 ? nextSelfAmt : prevSelfAmt;
+                return {
+                  ...json.data,
+                  self_pv: keptSelf,
+                  self_purchased: keptSelf > 0 || keptSelfAmt > 0,
+                  self_repurchase_amt: keptSelfAmt,
+                  totals: { ...(json.data.totals || {}), selfPv: keptSelf, selfRepurchaseAmt: keptSelfAmt }
+                };
+              }
             }
             return json.data;
           });
@@ -598,13 +630,14 @@ export default function LifelinesPage() {
                     const stillWarming = Boolean(nextJson.warming || nextJson.data?.warming);
                     if (!stillWarming) {
                       overviewCacheRef.current.set(cacheKey, { at: Date.now(), data: nextJson.data });
+                      try { localStorage.setItem('rcm_ov_snap_' + cacheKey, JSON.stringify({ at: Date.now(), data: nextJson.data })); } catch (e) {}
                       setOverview(nextJson.data);
                       if (!isPast) setSyncing(Boolean(nextJson.data?.crawl?.running));
                       setLoadError('');
                       return;
                     }
                     setOverview((prev) => (
-                      prev && !prev.warming && Number(prev.total_pv ?? prev.totals?.totalPv ?? 0) > 0
+                      prev && Number(prev.total_pv ?? prev.totals?.totalPv ?? 0) > 0
                         ? prev
                         : nextJson.data
                     ));
@@ -922,13 +955,15 @@ export default function LifelinesPage() {
         const justFinished = wasRunning && !isRunning;
         wasRunning = isRunning;
 
-        if ((isRunning && tickCount % 3 === 1) || justFinished) {
+        if ((isRunning && tickCount > 1 && tickCount % 3 === 0) || justFinished) {
           const ovJson = await fetchLifelinesJson(
             `/lifelines/overview/${encodeURIComponent(activeBuyerId)}?monthKey=${encodeURIComponent(toCleanMonthKey(monthKey))}`
           );
           if (!cancelled && ovJson?.success && ovJson.data) {
+            const isWarm = Boolean(ovJson.warming || ovJson.data?.warming);
             const nextPv = Number(ovJson.data.total_pv ?? ovJson.data.totals?.totalPv ?? 0);
-            if (nextPv > 0) {
+            const nextLegs = Array.isArray(ovJson.data.legs) ? ovJson.data.legs.length : (Array.isArray(ovJson.data.directLegs) ? ovJson.data.directLegs.length : 0);
+            if (!isWarm && nextPv > 0 && nextLegs > 0) {
               const merged = crawl ? { ...ovJson.data, crawl } : ovJson.data;
               overviewCacheRef.current.set(`${activeBuyerId}:${monthKey}:0`, { at: Date.now(), data: merged });
               store.set('rcm_ov_snap_' + activeBuyerId + ':' + monthKey + ':0', JSON.stringify({ at: Date.now(), data: merged }));
@@ -1076,7 +1111,19 @@ export default function LifelinesPage() {
           buyer_id: Number(id),
           name: json.macroData.name || prev?.name,
           total_pv: json.macroData.total_pv ?? prev?.total_pv ?? 0,
-          self_pv: json.macroData.self_pv ?? prev?.self_pv ?? 0,
+          self_pv: Number(json.macroData.self_pv ?? 0) > 0 ? Number(json.macroData.self_pv) : (prev?.self_pv ?? 0),
+          self_repurchase_amt: Number(json.macroData.self_repurchase_amt ?? 0) > 0 ? Number(json.macroData.self_repurchase_amt) : (prev?.self_repurchase_amt ?? prev?.totals?.selfRepurchaseAmt ?? 0),
+          self_purchased: Number(json.macroData.self_pv ?? 0) > 0 || Number(json.macroData.self_repurchase_amt ?? 0) > 0 || Boolean(prev?.self_purchased),
+          total_team: Number(json.macroData.total_team ?? 0) > 0 ? Number(json.macroData.total_team) : (prev?.total_team ?? prev?.totals?.totalMembers ?? 0),
+          active_purchasers: Number(json.macroData.active_purchasers ?? 0) > 0 ? Number(json.macroData.active_purchasers) : (prev?.active_purchasers ?? prev?.totals?.activePurchasers ?? 0),
+          inactive_members: Number(json.macroData.inactive_members ?? 0) > 0 ? Number(json.macroData.inactive_members) : (prev?.inactive_members ?? prev?.totals?.inactive ?? 0),
+          terminated_members: Number(json.macroData.terminated_members ?? 0) > 0 ? Number(json.macroData.terminated_members) : (prev?.terminated_members ?? prev?.totals?.terminated ?? 0),
+          directLegs: (Array.isArray(json.macroData.directLegs) && json.macroData.directLegs.length > 0)
+            ? json.macroData.directLegs
+            : (prev?.directLegs || prev?.legs || []),
+          legs: (Array.isArray(json.macroData.directLegs) && json.macroData.directLegs.length > 0)
+            ? json.macroData.directLegs
+            : (prev?.legs || prev?.directLegs || []),
           synced: true,
           identity: {
             ...(prev?.identity || {}),
@@ -1164,7 +1211,7 @@ export default function LifelinesPage() {
   const totalNetworkPv = ovData.total_pv ?? ovData.totals?.totalPv ?? 0;
   const selfPurchasePv = ovData.self_pv ?? ovData.totals?.selfPv ?? 0;
   const totalTeamRepurchaseAmt = ovData.total_repurchase_amt ?? ovData.totals?.totalRepurchaseAmt ?? 0;
-  const selfRepurchaseAmt = ovData.self_repurchase_amt ?? ovData.repurchase_amt ?? 0;
+  const selfRepurchaseAmt = ovData.self_repurchase_amt ?? ovData.totals?.selfRepurchaseAmt ?? ovData.repurchase_amt ?? 0;
   const overviewActiveCount = Number(ovData.active_purchasers ?? ovData.totals?.activePurchasers ?? ovData.totals?.active ?? 0);
   const payloadActiveCount = Number(purchasersPayload.totalActivePurchasers ?? 0);
   const activeCount = payloadActiveCount > 0 ? payloadActiveCount : overviewActiveCount;
