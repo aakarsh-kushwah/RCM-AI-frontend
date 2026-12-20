@@ -1096,8 +1096,21 @@ export default function LifelinesPage() {
   };
 
   const handleDisconnect = async () => {
-    try { await logoutLifelines(); } catch (e) { /* best effort */ }
-    ['rcm_active_buyer_id', 'rcm_buyer_id', 'lifelines_token', 'rcm_lifelines_token'].forEach(store.del);
+    const currentId = activeIdRef.current || activeBuyerId || '';
+    try { await logoutLifelines(currentId ? { buyerId: currentId } : {}); } catch (e) { /* best effort */ }
+    ['rcm_active_buyer_id', 'rcm_buyer_id', 'lifelines_token', 'rcm_lifelines_token'].forEach((k) => {
+      store.del(k);
+      try { sessionStorage.removeItem(k); } catch {}
+    });
+    try {
+      const snapKeys = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (k && (k.startsWith('rcm_ov_snap_') || k.startsWith('lifelines_'))) snapKeys.push(k);
+      }
+      snapKeys.forEach((k) => localStorage.removeItem(k));
+    } catch {}
+    activeIdRef.current = '';
     resetSessionState();
     setLoginId(''); setPassword(''); setFormError(''); setModalSubtitle('');
     setActiveTab('overview');

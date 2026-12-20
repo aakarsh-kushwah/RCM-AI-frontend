@@ -124,12 +124,29 @@ const syncLifelines = async (buyerId, password) => {
   return response;
 };
 
-const logoutLifelines = async () => {
+const clearLifelinesStorage = () => {
+  clearToken();
+  inflightGets.clear();
   try {
-    const res = await defaultApi.post('/logout', {});
+    ['rcm_active_buyer_id', 'rcm_buyer_id', 'lifelines_token', 'rcm_lifelines_token'].forEach((k) => {
+      localStorage.removeItem(k);
+      sessionStorage.removeItem(k);
+    });
+    const toRemove = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && (k.startsWith('rcm_ov_snap_') || k.startsWith('lifelines_'))) toRemove.push(k);
+    }
+    toRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {}
+};
+
+const logoutLifelines = async (payload = {}) => {
+  try {
+    const res = await defaultApi.post('/logout', payload || {});
     return res;
   } finally {
-    clearToken();
+    clearLifelinesStorage();
   }
 };
 
