@@ -3,6 +3,7 @@ import api, {
   getLifelinesToken,
   setLifelinesToken,
   clearLifelinesToken,
+  clearLifelinesStorage,
   requestLifelineBuild,
   getBuildRequestStatus,
   getAdminBuildRequests,
@@ -10,9 +11,6 @@ import api, {
   triggerClosingSnapshotAdmin
 } from './lifelinesApiClient';
 
-/**
- * Backward-compatible wrapper. apiBase is ignored; the shared client already knows it.
- */
 export function createLifelinesApi(apiBase, { onUnauthorized } = {}) {
   let unsubscribe = () => {};
   if (onUnauthorized && typeof window !== 'undefined') {
@@ -30,6 +28,7 @@ export function createLifelinesApi(apiBase, { onUnauthorized } = {}) {
       markBuildReadyAndNotify(idOrBuyerId, payload, opts),
     triggerClosingSnapshot: (monthKey = '', opts = {}) =>
       triggerClosingSnapshotAdmin(monthKey, opts),
+    clearStorage: () => clearLifelinesStorage?.(),
     unsubscribe
   };
 }
@@ -39,6 +38,7 @@ export {
   getLifelinesToken,
   setLifelinesToken,
   clearLifelinesToken,
+  clearLifelinesStorage,
   requestLifelineBuild,
   getBuildRequestStatus,
   getAdminBuildRequests,

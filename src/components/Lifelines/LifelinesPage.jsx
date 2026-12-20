@@ -158,10 +158,10 @@ async function fetchOverviewForMonth(buyerId, monthKey, isPastMonth, { forceRefr
 
 async function fetchActivePurchasersForMonth(buyerId, monthKey, { forceRefresh = false } = {}) {
   if (typeof getActivePurchasers === 'function') {
-    return getActivePurchasers(buyerId, { monthKey, limit: 2000 }, { forceRefresh });
+    return getActivePurchasers(buyerId, { monthKey, limit: 5000 }, { forceRefresh });
   }
   return fetchLifelinesJson(
-    `/lifelines/active-purchasers/${encodeURIComponent(buyerId)}?monthKey=${encodeURIComponent(toCleanMonthKey(monthKey))}&limit=2000`
+    `/lifelines/active-purchasers/${encodeURIComponent(buyerId)}?monthKey=${encodeURIComponent(toCleanMonthKey(monthKey))}&limit=5000`
   );
 }
 
@@ -642,9 +642,7 @@ export default function LifelinesPage() {
                         : nextJson.data
                     ));
                   }
-                } catch {
-                  // ignore transient retry error
-                }
+                } catch {}
                 pollWarmOverview(attempt + 1);
               }, attempt === 1 ? 2200 : 3000);
             };
@@ -660,7 +658,6 @@ export default function LifelinesPage() {
             setOverview(null);
             handleSessionExpired();
           } else if (e.status === 504 || e.status === 502 || e.status === 503 || !e.status) {
-            // Transient cold-start or gateway delay: keep existing data & retry silently once
             const stale = overviewCacheRef.current.get(cacheKey);
             if (stale?.data) setOverview(stale.data);
             setTimeout(() => {
@@ -728,10 +725,7 @@ export default function LifelinesPage() {
               cleanByLeg[k] = (Array.isArray(json.byLeg[k]) ? json.byLeg[k] : []).filter((p) => !isTerminatedItem(p));
             });
           }
-          const serverTotal = Math.max(
-            Number(json.totalActivePurchasers ?? 0),
-            cleanData.length
-          );
+          const serverTotal = Math.max(Number(json.totalActivePurchasers ?? 0), cleanData.length);
           const nextPayload = {
             rootLegs: Array.isArray(json.rootLegs) ? json.rootLegs : [],
             byLeg: cleanByLeg,
@@ -749,10 +743,7 @@ export default function LifelinesPage() {
           return nextPayload;
         }
         loadedPurchasersKeyRef.current = stateKey;
-        setPurchasersPayload({
-          ...EMPTY_PURCHASERS_PAYLOAD,
-          hasSnapshotData: json?.hasSnapshotData !== false
-        });
+        setPurchasersPayload({ ...EMPTY_PURCHASERS_PAYLOAD, hasSnapshotData: json?.hasSnapshotData !== false });
         return null;
       } catch (e) {
         if (sid === sessionRef.current && rid === purchasersReqRef.current) {
@@ -801,9 +792,7 @@ export default function LifelinesPage() {
 
   const loadAll = useCallback(async (id, { skipLiveCheck = false } = {}) => {
     if (!id) return;
-    if (loadAllInflightRef.current) {
-      return loadAllInflightRef.current;
-    }
+    if (loadAllInflightRef.current) return loadAllInflightRef.current;
 
     const sid = sessionRef.current;
     const mKey = monthKeyRef.current;
@@ -827,7 +816,6 @@ export default function LifelinesPage() {
         await loadOverview(id, mKey, isPast, sid, { force: Boolean(skipLiveCheck) });
         if (sid !== sessionRef.current) return;
 
-        // Unblock dashboard immediately once overview is ready; fetch purchasers non-blockingly
         if (sid === sessionRef.current) setBooting(false);
         loadPurchasers(id, mKey, sid, { force: false }).catch(() => {});
       } finally {
@@ -886,9 +874,7 @@ export default function LifelinesPage() {
   useEffect(() => {
     if (!drawerOpen) return undefined;
     const onKey = (e) => {
-      if (e.key === 'Escape') {
-        setDrawerOpen(false);
-      }
+      if (e.key === 'Escape') setDrawerOpen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -913,7 +899,7 @@ export default function LifelinesPage() {
     const t = setTimeout(() => { visitedRef.current[activeTab] = true; setGate(false); }, MIN_LOADER_MS);
     return () => clearTimeout(t);
   }, [activeTab, activeBuyerId]);
-  // Live background polling while tree crawl is running so counts increment smoothly in real time
+
   useEffect(() => {
     if (!activeBuyerId || isViewingPastMonth) return undefined;
     let cancelled = false;
@@ -971,7 +957,6 @@ export default function LifelinesPage() {
               setTreeRefreshToken((t) => t + 1);
             }
           }
-          // Keep leg purchasers in sync during live crawl
           loadPurchasers(activeBuyerId, monthKey, sessionRef.current, { force: true }).catch(() => {});
         }
 
@@ -1005,7 +990,7 @@ export default function LifelinesPage() {
         document.removeEventListener('visibilitychange', onWake);
       }
     };
-  }, [activeBuyerId, isViewingPastMonth, monthKey, handleSyncComplete]);
+  }, [activeBuyerId, isViewingPastMonth, monthKey, handleSyncComplete, loadPurchasers]);
 
   const doRefresh = useCallback(async () => {
     if (!activeIdRef.current || refreshingRef.current) return;
@@ -1073,7 +1058,9 @@ export default function LifelinesPage() {
       const json = await syncLifelines(id, password);
       const token = json?.lifelinesToken || json?.token;
       if (!json?.success || !token) throw new Error(json?.message || 'Connection failed.');
+      if (typeof lifelinesApi.setLifelinesToken === 'function') lifelinesApi.setLifelinesToken(token);
       store.set('lifelines_token', token);
+      store.set('rcm_lifelines_token', token);
 
       if (json?.pendingBuild || json?.status === 'PENDING_BUILD') {
         store.set(ACTIVE_ID_KEY, id);
@@ -1092,7 +1079,14 @@ export default function LifelinesPage() {
         return;
       }
 
-      if (id !== activeIdRef.current) resetSessionState();
+      if (id !== activeIdRef.current) {
+        resetSessionState();
+      } else {
+        sessionRef.current += 1;
+        loadAllInflightRef.current = null;
+        overviewInflightRef.current.clear();
+        purchasersInflightRef.current.clear();
+      }
       store.set(ACTIVE_ID_KEY, id);
       store.set('rcm_buyer_id', id);
       setActiveBuyerId(id);
@@ -1144,7 +1138,7 @@ export default function LifelinesPage() {
 
   const handleDisconnect = async () => {
     const currentId = activeIdRef.current || activeBuyerId || '';
-    try { await logoutLifelines(currentId ? { buyerId: currentId } : {}); } catch (e) { /* best effort */ }
+    try { await logoutLifelines(currentId ? { buyerId: currentId } : {}); } catch (e) {}
     ['rcm_active_buyer_id', 'rcm_buyer_id', 'lifelines_token', 'rcm_lifelines_token'].forEach((k) => {
       store.del(k);
       try { sessionStorage.removeItem(k); } catch {}
@@ -1513,6 +1507,7 @@ export default function LifelinesPage() {
             newPurchasersCount={purchasersPayload.newPurchasersCount || 0}
             repeatPurchasersCount={purchasersPayload.repeatPurchasersCount || 0}
             crawlRunning={crawlRunning}
+            socket={getActiveSocket()}
             apiRoot={apiRoot}
             getToken={getLifelinesToken}
             formatNumber={formatNumber}

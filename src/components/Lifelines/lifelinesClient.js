@@ -1,9 +1,7 @@
 import axios from 'axios';
 
-// ---------------------------------------------------------------------------
-// Config
-// ---------------------------------------------------------------------------
 const TOKEN_KEY = 'rcm_lifelines_token';
+const LEGACY_TOKEN_KEY = 'lifelines_token';
 const rawBase = process.env.REACT_APP_API_URL || 'http://localhost:5000/api';
 export const API_BASE = rawBase.endsWith('/api') ? rawBase : `${rawBase.replace(/\/+$/, '')}/api`;
 
@@ -41,22 +39,30 @@ const PATHS = {
 
 export const UNAUTHORIZED_EVENT = 'lifelines:unauthorized';
 
-// ---------------------------------------------------------------------------
-// Token storage (safe even if localStorage is blocked, e.g. private mode)
-// ---------------------------------------------------------------------------
 export const getLifelinesToken = () => {
-  try { return localStorage.getItem(TOKEN_KEY); } catch (e) { return null; }
-};
-export const setLifelinesToken = (token) => {
-  try { if (token) localStorage.setItem(TOKEN_KEY, token); } catch (e) { /* ignore */ }
-};
-export const clearLifelinesToken = () => {
-  try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* ignore */ }
+  try {
+    return localStorage.getItem(TOKEN_KEY) || localStorage.getItem(LEGACY_TOKEN_KEY) || null;
+  } catch {
+    return null;
+  }
 };
 
-// ---------------------------------------------------------------------------
-// Axios instance
-// ---------------------------------------------------------------------------
+export const setLifelinesToken = (token) => {
+  try {
+    if (token) {
+      localStorage.setItem(TOKEN_KEY, token);
+      localStorage.setItem(LEGACY_TOKEN_KEY, token);
+    }
+  } catch {}
+};
+
+export const clearLifelinesToken = () => {
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
+  } catch {}
+};
+
 export const api = axios.create({
   baseURL: `${API_BASE}/lifelines`,
   timeout: DEFAULT_TIMEOUT_MS,
@@ -69,6 +75,7 @@ export const api = axios.create({
 
 api.interceptors.request.use((config) => {
   const token = getLifelinesToken();
+  config.__tokenAtRequest = token || '';
   if (token) {
     config.headers['x-lifelines-token'] = token;
     config.headers.Authorization = `Bearer ${token}`;
@@ -106,8 +113,8 @@ function normalizeError(error) {
     ? 'Request cancelled'
     : isTimeout
       ? 'The server took too long to respond. Please try again.'
-      : data?.message
-        || (!error?.response ? 'Network problem. Please check your connection.' : `Request failed (${status})`);
+      : data?.message ||
+        (!error?.response ? 'Network problem. Please check your connection.' : `Request failed (${status})`);
 
   const err = new Error(message);
   err.isLifelinesError = true;
@@ -124,18 +131,25 @@ api.interceptors.response.use(
   async (error) => {
     const status = error?.response?.status;
     const data = error?.response?.data;
+    const cfg = error?.config || {};
+    const currentToken = getLifelinesToken() || '';
+    const tokenMatches = !cfg.__tokenAtRequest || cfg.__tokenAtRequest === currentToken;
 
-    const authLost = status === 401
-      && !error.config?.__skipAuthRedirect
-      && (data?.code === 'LIFELINES_AUTH_REQUIRED' || /session expired/i.test(data?.message || ''));
+    const authLost =
+      status === 401 &&
+      !cfg.__skipAuthRedirect &&
+      tokenMatches &&
+      (data?.code === 'LIFELINES_AUTH_REQUIRED' || /session expired/i.test(data?.message || ''));
+
     if (authLost) {
       clearLifelinesToken();
-      window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+      }
       throw normalizeError(error);
     }
 
     if (isRetryable(error)) {
-      const cfg = error.config;
       cfg.__retryCount = (cfg.__retryCount || 0) + 1;
       if (cfg.__retryCount <= MAX_RETRIES) {
         await sleep(backoffDelay(cfg.__retryCount, error));
@@ -147,14 +161,12 @@ api.interceptors.response.use(
   }
 );
 
-// ---------------------------------------------------------------------------
-// In-flight GET de-duplication + short-lived client cache
-// ---------------------------------------------------------------------------
 const inflight = new Map();
 const readCache = new Map();
 
 export function clearLifelinesCache() {
   readCache.clear();
+  inflight.clear();
 }
 
 function get(
@@ -199,9 +211,6 @@ function get(
 
 const enc = encodeURIComponent;
 
-// ---------------------------------------------------------------------------
-// Auth & 24h Build Request
-// ---------------------------------------------------------------------------
 export async function syncLifelines(buyerId, password, opts = {}) {
   const res = await api.post(
     PATHS.sync,
@@ -239,9 +248,6 @@ export async function requestLifelineBuild(payload, opts = {}) {
 export const getBuildRequestStatus = (buyerId, opts) =>
   get(`${PATHS.buildStatus}/${enc(buyerId)}`, { ...opts, noRetry: true, cacheTtlMs: 3000 });
 
-// ---------------------------------------------------------------------------
-// Reads
-// ---------------------------------------------------------------------------
 export const liveCheckLifelines = (buyerId, opts) =>
   get(`${PATHS.liveCheck}/${enc(buyerId)}`, {
     ...opts,
@@ -310,9 +316,6 @@ export const getFollowupList = (buyerId, opts) =>
 export const getTurnoverHistory = (buyerId, opts) =>
   get(PATHS.turnoverHistory, { ...opts, params: { buyerId } });
 
-// ---------------------------------------------------------------------------
-// Writes & Admin Actions
-// ---------------------------------------------------------------------------
 export const updateCustomPhoto = (buyerId, photoUrl) =>
   api.post(PATHS.photo, { buyerId, custom_photo_url: photoUrl }, { __noRetry: true }).then((r) => {
     clearLifelinesCache();

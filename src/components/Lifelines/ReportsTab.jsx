@@ -311,7 +311,7 @@ function useOverlay(open, onClose) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Leg strip: swipe on mobile, arrows + edge fade on desktop           */
+/* Leg strip                                                           */
 /* ------------------------------------------------------------------ */
 
 const LegStrip = memo(function LegStrip({
@@ -409,7 +409,7 @@ const LegStrip = memo(function LegStrip({
 });
 
 /* ------------------------------------------------------------------ */
-/* Month sheet: bottom sheet on phones, centred dialog on desktop      */
+/* Month sheet                                                         */
 /* ------------------------------------------------------------------ */
 
 const MonthSheet = memo(function MonthSheet({ open, options, selectedKey, onPick, onClose }) {
@@ -476,7 +476,7 @@ const MonthSheet = memo(function MonthSheet({ open, options, selectedKey, onPick
 });
 
 /* ------------------------------------------------------------------ */
-/* Notification centre: Real-Time Bills + New Joinings (Sponsor/Tree)  */
+/* Notification centre                                                 */
 /* ------------------------------------------------------------------ */
 
 const NOTIF_FILTERS = [
@@ -542,7 +542,7 @@ const NotificationCenter = memo(function NotificationCenter({
       filter === 'ALL'
         ? items
         : filter === 'REPEAT'
-          ? items.filter((n) => n.tagType === 'REPEAT' || n.tagType === 'UPDATED')
+          ? items.filter((n) => n.tagType === 'REPEAT' || n.tagType === 'UPDATED' || n.tagType === 'REACTIVATED')
           : items.filter((n) => n.tagType === filter);
     return [...list].sort((a, b) => {
       const ta = new Date(a.recordedAt).getTime() || 0;
@@ -776,7 +776,7 @@ const NotificationCenter = memo(function NotificationCenter({
                         )}
                         {!isJoining && n.isReactivation && (
                           <span className="rp-nc-delta">
-                            Terminated ? Active Reactivation ? {formatNumber(n.pv)} PV
+                            Terminated → Active Reactivation → {formatNumber(n.pv)} PV
                           </span>
                         )}
 
@@ -883,7 +883,6 @@ const ReportRow = memo(function ReportRow({
         <span>{rank}</span>
       </span>
 
-      {/* leg flag: shown ONLY when viewing "All legs" (mixed members); hidden when a specific leg is selected */}
       {showFlag &&
         (legLetter ? (
           <span className="rp-flag" aria-label={`Leg ${legLetter}`} style={{ '--d': `${(rank % 5) * -0.45}s` }}>
@@ -1002,7 +1001,7 @@ export default function ReportsTab({
   const prevCrawlRunningRef = useRef(crawlRunning);
   const swipeRef = useRef({ x: 0, y: 0, active: false });
   const sentinelRef = useRef(null);
-  const rowsLenRef = useRef(0);
+  const nextPageRef = useRef(2);
   const loadingMoreRef = useRef(false);
   const rootRef = useRef(null);
 
@@ -1025,10 +1024,6 @@ export default function ReportsTab({
 
   const notifsRef = useRef([]);
   const alertKeysRef = useRef(new Set());
-
-  useEffect(() => {
-    rowsLenRef.current = rows.length;
-  }, [rows.length]);
 
   useEffect(() => {
     loadingMoreRef.current = loadingMore;
@@ -1069,9 +1064,7 @@ export default function ReportsTab({
       if (!buyerId || typeof window === 'undefined') return;
       try {
         window.localStorage.setItem(`${NOTIF_STORAGE_PREFIX}${buyerId}`, JSON.stringify(list));
-      } catch {
-        // ignore storage quota errors
-      }
+      } catch {}
     },
     [buyerId]
   );
@@ -1111,12 +1104,9 @@ export default function ReportsTab({
         commitNotifs(normalized);
         setServerUnread(toNum(json.unreadCount));
       }
-    } catch {
-      // keep cached alerts on network hiccup
-    }
+    } catch {}
   }, [buyerId, apiRoot, buildAuthHeaders, commitNotifs]);
 
-  // Initial load + gentle background sync of server alerts
   const fetchServerAlertsRef = useRef(fetchServerAlerts);
   fetchServerAlertsRef.current = fetchServerAlerts;
   const lastAlertPollRef = useRef(0);
@@ -1137,7 +1127,6 @@ export default function ReportsTab({
     return () => clearInterval(id);
   }, [buyerId]);
 
-  // Real-time Socket.IO listener for instant push when a bill or new joining happens
   useEffect(() => {
     if (!buyerId) return undefined;
     const handleIncomingAlert = (rawAlert) => {
@@ -1280,9 +1269,8 @@ export default function ReportsTab({
   }, [screenMode, serverQuery]);
 
   const cacheBucketKey = useMemo(() => {
-    const isClientLeg = screenMode === 'active';
-    const leg = !isClientLeg && legFilter && legFilter !== 'all' ? String(legFilter).trim().toUpperCase() : 'ALL';
-    return `${buyerId}|${monthKey || ''}|${leg}|${effectiveServerQuery}`;
+    const leg = legFilter && legFilter !== 'all' ? String(legFilter).trim().toUpperCase() : 'ALL';
+    return `${buyerId}|${monthKey || ''}|${screenMode}|${leg}|${effectiveServerQuery}`;
   }, [buyerId, monthKey, screenMode, legFilter, effectiveServerQuery]);
 
   const loadMatrix = useCallback(
@@ -1295,14 +1283,14 @@ export default function ReportsTab({
         setServerAvailKeys([]);
         setFetchError('');
         setConnectionBroken(false);
+        nextPageRef.current = 2;
         return;
       }
 
       const cleanRoot = String(apiRoot || '/api').replace(/\/+$/, '');
       const cleanMonth = String(monthKey || '').trim();
-      const isClientLegFilter = screenMode === 'active';
-      const activeLegParam = !isClientLegFilter && legFilter && legFilter !== 'all' ? String(legFilter).trim().toUpperCase() : '';
-      const bucketKey = `${buyerId}|${cleanMonth}|${activeLegParam || 'ALL'}|${effectiveServerQuery}`;
+      const activeLegParam = legFilter && legFilter !== 'all' ? String(legFilter).trim().toUpperCase() : '';
+      const bucketKey = `${buyerId}|${cleanMonth}|${screenMode}|${activeLegParam || 'ALL'}|${effectiveServerQuery}`;
 
       if (abortRef.current) abortRef.current.abort();
       const controller = new AbortController();
@@ -1360,9 +1348,13 @@ export default function ReportsTab({
         if (json?.success && Array.isArray(json.data)) {
           const srvCount = toNum(json.count ?? json.total ?? json.data.length);
           const nextHasMore =
-            typeof json.hasMore === 'boolean'
-              ? json.hasMore && json.data.length > 0
-              : json.data.length >= BATCH_SIZE;
+            json.data.length === 0
+              ? false
+              : typeof json.hasMore === 'boolean'
+                ? json.hasMore
+                : json.data.length >= BATCH_SIZE;
+
+          nextPageRef.current = pageNum + 1;
           setServerHasMore(nextHasMore);
 
           setRows((prev) => {
@@ -1384,13 +1376,20 @@ export default function ReportsTab({
               rows: nextRows,
               count: srvCount,
               hasMore: nextHasMore,
+              nextPage: pageNum + 1,
               at: Date.now()
             });
             try {
               if (!append && nextRows.length > 0 && pageNum === 1) {
                 window.localStorage.setItem(
                   'rcm_rp_snap_' + bucketKey,
-                  JSON.stringify({ rows: nextRows.slice(0, 100), count: srvCount, hasMore: nextHasMore, at: Date.now() })
+                  JSON.stringify({
+                    rows: nextRows.slice(0, 100),
+                    count: srvCount,
+                    hasMore: nextHasMore,
+                    nextPage: pageNum + 1,
+                    at: Date.now()
+                  })
                 );
               }
             } catch {}
@@ -1451,6 +1450,7 @@ export default function ReportsTab({
           setLiveCheckBanner('Live check complete · Your group alerts are up to date.');
         }
       }
+      nextPageRef.current = 2;
       loadMatrix({ pageNum: 1, append: false, silent: true });
     } catch {
       setLiveCheckBanner('Could not complete live check right now.');
@@ -1480,6 +1480,7 @@ export default function ReportsTab({
     if (cached && Array.isArray(cached.rows) && cached.rows.length > 0) {
       setRows(cached.rows);
       setTotalServerCount(cached.count || cached.rows.length);
+      nextPageRef.current = Number(cached.nextPage) || 2;
       setServerHasMore(typeof cached.hasMore === 'boolean' ? cached.hasMore : true);
       setFetchError('');
       setLoading(false);
@@ -1488,6 +1489,7 @@ export default function ReportsTab({
       }
     } else {
       setRows([]);
+      nextPageRef.current = 2;
       setServerHasMore(true);
       loadMatrixRef.current?.({ pageNum: 1, append: false, silent: false });
     }
@@ -1495,6 +1497,7 @@ export default function ReportsTab({
       if (abortRef.current) abortRef.current.abort();
     };
   }, [cacheBucketKey]);
+
   const lastCrawlPollRef = useRef(0);
 
   useEffect(() => {
@@ -1505,6 +1508,7 @@ export default function ReportsTab({
       const now = Date.now();
       if (!force && now - lastCrawlPollRef.current < 15000) return;
       lastCrawlPollRef.current = now;
+      nextPageRef.current = 2;
       loadMatrixRef.current?.({ pageNum: 1, append: false, silent: true });
       if (now - lastAlertPollRef.current >= 12000) {
         lastAlertPollRef.current = now;
@@ -1676,8 +1680,7 @@ export default function ReportsTab({
 
   const loadNextPage = useCallback(() => {
     if (loading || loadingMoreRef.current || connectionBroken || !hasMoreFromServer) return;
-    const nextPage = Math.floor(rowsLenRef.current / BATCH_SIZE) + 1;
-    loadMatrix({ pageNum: nextPage, append: true, silent: false });
+    loadMatrix({ pageNum: nextPageRef.current, append: true, silent: false });
   }, [loading, connectionBroken, hasMoreFromServer, loadMatrix]);
 
   useEffect(() => {
@@ -1877,6 +1880,7 @@ export default function ReportsTab({
               className="rp-btn primary"
               onClick={() => {
                 setConnectionBroken(false);
+                nextPageRef.current = 2;
                 loadMatrix({ pageNum: 1, append: false, silent: false });
               }}
             >

@@ -4,31 +4,43 @@
  */
 
 const rawApi = process.env.REACT_APP_API_URL || 'http://localhost:5000/api';
-// Normalize: ensure it points to the API root without trailing slash
 const API_BASE = rawApi.endsWith('/api') ? rawApi : `${rawApi.replace(/\/+$/, '')}/api`;
 
 const TOKEN_KEY = 'lifelines_token';
-const getToken = () => localStorage.getItem(TOKEN_KEY) || localStorage.getItem('rcm_lifelines_token');
-const setToken = (token) => {
-  localStorage.setItem(TOKEN_KEY, token);
-  localStorage.setItem('rcm_lifelines_token', token);
+const ALT_TOKEN_KEY = 'rcm_lifelines_token';
+
+const getToken = () => {
+  try {
+    return localStorage.getItem(TOKEN_KEY) || localStorage.getItem(ALT_TOKEN_KEY) || null;
+  } catch {
+    return null;
+  }
 };
+
+const inflightGets = new Map();
+
+const setToken = (token) => {
+  try {
+    if (token) {
+      localStorage.setItem(TOKEN_KEY, token);
+      localStorage.setItem(ALT_TOKEN_KEY, token);
+    }
+  } catch {}
+  inflightGets.clear();
+};
+
 const clearToken = () => {
-  localStorage.removeItem(TOKEN_KEY);
-  localStorage.removeItem('rcm_lifelines_token');
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(ALT_TOKEN_KEY);
+  } catch {}
 };
 
 const getLifelinesToken = getToken;
 const setLifelinesToken = setToken;
 const clearLifelinesToken = clearToken;
 
-const inflightGets = new Map();
-
-/**
- * Creates an instance of the Lifelines API client with configurable onUnauthorized handler.
- */
 function createLifelinesApi(baseUrl = API_BASE, { onUnauthorized } = {}) {
-  // Mount target: endpoints can be accessed at /lifelines or /api/lifelines
   const base = baseUrl.replace(/\/+$/, '');
   const prefix = base.endsWith('/lifelines') ? base : `${base}/lifelines`;
 
@@ -42,7 +54,7 @@ function createLifelinesApi(baseUrl = API_BASE, { onUnauthorized } = {}) {
 
     if (token) {
       headers['x-lifelines-token'] = token;
-      headers['Authorization'] = `Bearer ${token}`;
+      headers.Authorization = `Bearer ${token}`;
     }
 
     const cleanPath = path.startsWith('/') ? path : `/${path}`;
@@ -66,9 +78,12 @@ function createLifelinesApi(baseUrl = API_BASE, { onUnauthorized } = {}) {
 
         if (!response.ok) {
           if (response.status === 401) {
-            clearToken();
-            if (typeof onUnauthorized === 'function') {
-              onUnauthorized();
+            const currentToken = getToken();
+            if (!token || currentToken === token) {
+              clearToken();
+              if (typeof onUnauthorized === 'function') {
+                onUnauthorized();
+              }
             }
           }
           const err = new Error(data?.message || response.statusText || 'Request failed');
@@ -79,7 +94,8 @@ function createLifelinesApi(baseUrl = API_BASE, { onUnauthorized } = {}) {
 
         return data;
       } catch (error) {
-        if (error.status === 401 && typeof onUnauthorized === 'function') {
+        const currentToken = getToken();
+        if (error?.status === 401 && (!token || currentToken === token) && typeof onUnauthorized === 'function') {
           onUnauthorized();
         }
         throw error;
@@ -99,16 +115,18 @@ function createLifelinesApi(baseUrl = API_BASE, { onUnauthorized } = {}) {
 
   return {
     get: (path, options = {}) => request(path, { method: 'GET', ...options }),
-    post: (path, body, options = {}) => request(path, {
-      method: 'POST',
-      body: typeof body === 'string' ? body : JSON.stringify(body),
-      ...options
-    }),
-    put: (path, body, options = {}) => request(path, {
-      method: 'PUT',
-      body: typeof body === 'string' ? body : JSON.stringify(body),
-      ...options
-    }),
+    post: (path, body, options = {}) =>
+      request(path, {
+        method: 'POST',
+        body: typeof body === 'string' ? body : JSON.stringify(body),
+        ...options
+      }),
+    put: (path, body, options = {}) =>
+      request(path, {
+        method: 'PUT',
+        body: typeof body === 'string' ? body : JSON.stringify(body),
+        ...options
+      }),
     delete: (path, options = {}) => request(path, { method: 'DELETE', ...options })
   };
 }
@@ -117,8 +135,8 @@ const defaultApi = createLifelinesApi();
 
 const syncLifelines = async (buyerId, password) => {
   const response = await defaultApi.post('/sync', { buyerId, password });
-  const token = response.lifelinesToken || response.token;
-  if (response.success && token) {
+  const token = response?.lifelinesToken || response?.token;
+  if (response?.success && token) {
     setToken(token);
   }
   return response;
@@ -128,7 +146,7 @@ const clearLifelinesStorage = () => {
   clearToken();
   inflightGets.clear();
   try {
-    ['rcm_active_buyer_id', 'rcm_buyer_id', 'lifelines_token', 'rcm_lifelines_token'].forEach((k) => {
+    ['rcm_active_buyer_id', 'rcm_buyer_id', TOKEN_KEY, ALT_TOKEN_KEY].forEach((k) => {
       localStorage.removeItem(k);
       sessionStorage.removeItem(k);
     });
@@ -143,8 +161,7 @@ const clearLifelinesStorage = () => {
 
 const logoutLifelines = async (payload = {}) => {
   try {
-    const res = await defaultApi.post('/logout', payload || {});
-    return res;
+    return await defaultApi.post('/logout', payload || {});
   } finally {
     clearLifelinesStorage();
   }
@@ -186,18 +203,27 @@ const getNewJoinings = (buyerId, { months = 3, monthKey, limit } = {}, opts) => 
   const qs = parts.length > 0 ? `?${parts.join('&')}` : '';
   return defaultApi.get(`/new-joinings/${buyerId}${qs}`, opts);
 };
-const getTreeChildren = (buyerId, parentId) => defaultApi.get(`/tree-children?buyerId=${buyerId}&parentId=${parentId}`);
-const getMemberFullProfile = (buyerId, memberId) => defaultApi.get(`/member/${memberId}?rootBuyerId=${buyerId}`);
-const getAssistantQuery = (buyerId, query, monthKey) => defaultApi.get(`/assistant-query?buyerId=${buyerId}&q=${encodeURIComponent(query || 'all')}${monthKey ? `&monthKey=${monthKey}` : ''}`);
+
+const getTreeChildren = (buyerId, parentId) =>
+  defaultApi.get(`/tree-children?buyerId=${buyerId}&parentId=${parentId}`);
+const getMemberFullProfile = (buyerId, memberId) =>
+  defaultApi.get(`/member/${memberId}?rootBuyerId=${buyerId}`);
+const getAssistantQuery = (buyerId, query, monthKey) =>
+  defaultApi.get(
+    `/assistant-query?buyerId=${buyerId}&q=${encodeURIComponent(query || 'all')}${monthKey ? `&monthKey=${monthKey}` : ''}`
+  );
 const getSyncStatus = (buyerId) => defaultApi.get(`/status/${buyerId}`);
-const searchLifelines = (rootBuyerId, searchQuery, limit = 20) => defaultApi.get(`/search?rootBuyerId=${rootBuyerId}&q=${encodeURIComponent(searchQuery)}&limit=${limit}`);
-const updateCustomPhoto = (buyerId, customPhotoUrl) => defaultApi.post('/photo', { buyerId, custom_photo_url: customPhotoUrl });
+const searchLifelines = (rootBuyerId, searchQuery, limit = 20) =>
+  defaultApi.get(`/search?rootBuyerId=${rootBuyerId}&q=${encodeURIComponent(searchQuery)}&limit=${limit}`);
+const updateCustomPhoto = (buyerId, customPhotoUrl) =>
+  defaultApi.post('/photo', { buyerId, custom_photo_url: customPhotoUrl });
 
 export {
   createLifelinesApi,
   getLifelinesToken,
   setLifelinesToken,
   clearLifelinesToken,
+  clearLifelinesStorage,
   getToken,
   setToken,
   clearToken,
