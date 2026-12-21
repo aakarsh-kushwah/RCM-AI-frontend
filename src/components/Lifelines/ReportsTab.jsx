@@ -584,7 +584,7 @@ const NotificationCenter = memo(function NotificationCenter({
       (entries) => {
         if (entries[0]?.isIntersecting) setVisible((v) => v + NOTIF_PAGE);
       },
-      { rootMargin: '240px 0px' }
+      { rootMargin: '900px 0px' }
     );
     obs.observe(node);
     return () => obs.disconnect();
@@ -1002,6 +1002,8 @@ export default function ReportsTab({
   const swipeRef = useRef({ x: 0, y: 0, active: false });
   const sentinelRef = useRef(null);
   const nextPageRef = useRef(2);
+  const nextCursorRef = useRef('');
+  const appendAbortRef = useRef(null);
   const loadingMoreRef = useRef(false);
   const rootRef = useRef(null);
 
@@ -1274,7 +1276,7 @@ export default function ReportsTab({
   }, [buyerId, monthKey, screenMode, legFilter, effectiveServerQuery]);
 
   const loadMatrix = useCallback(
-    async ({ pageNum = 1, append = false, silent = false } = {}) => {
+    async ({ pageNum = 1, cursor = '', append = false, silent = false } = {}) => {
       if (!buyerId) {
         setRows([]);
         setTotalServerCount(0);
@@ -1284,6 +1286,7 @@ export default function ReportsTab({
         setFetchError('');
         setConnectionBroken(false);
         nextPageRef.current = 2;
+        nextCursorRef.current = '';
         return;
       }
 
@@ -1311,9 +1314,10 @@ export default function ReportsTab({
         const params = {
           buyerId: String(buyerId),
           query: effectiveServerQuery,
-          page: String(pageNum),
           limit: String(BATCH_SIZE)
         };
+        if (append && cursor) params.cursor = cursor;
+        else params.page = String(pageNum);
         if (cleanMonth) params.monthKey = cleanMonth;
         if (activeLegParam) params.leg = activeLegParam;
 
@@ -1355,6 +1359,7 @@ export default function ReportsTab({
                 : json.data.length >= BATCH_SIZE;
 
           nextPageRef.current = pageNum + 1;
+          nextCursorRef.current = typeof json.nextCursor === 'string' ? json.nextCursor : '';
           setServerHasMore(nextHasMore);
 
           setRows((prev) => {
@@ -1680,7 +1685,8 @@ export default function ReportsTab({
 
   const loadNextPage = useCallback(() => {
     if (loading || loadingMoreRef.current || connectionBroken || !hasMoreFromServer) return;
-    loadMatrix({ pageNum: nextPageRef.current, append: true, silent: false });
+    loadingMoreRef.current = true;
+    loadMatrix({ pageNum: nextPageRef.current, cursor: nextCursorRef.current, append: true, silent: false });
   }, [loading, connectionBroken, hasMoreFromServer, loadMatrix]);
 
   useEffect(() => {
