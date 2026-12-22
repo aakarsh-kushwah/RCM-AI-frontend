@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo, memo, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Search,
@@ -291,6 +291,214 @@ const normalizeServerAlert = (raw) => {
 };
 
 /* ------------------------------------------------------------------ */
+/* Network, cache & scroll helpers                                     */
+/* ------------------------------------------------------------------ */
+
+const CACHE_TTL_MS = 300000;
+const CACHE_MAX = 12;
+const SNAP_PREFIX = 'rcm_rp_snap_';
+const SNAP_MAX_CHARS = 600000;
+const SNAP_MAX_KEYS = 8;
+const collator = new Intl.Collator('en-IN');
+
+const sleep = (ms, signal) =>
+  new Promise((resolve, reject) => {
+    let timer = null;
+    const abort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    if (signal?.aborted) {
+      abort();
+      return;
+    }
+    timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+
+async function fetchRetry(url, opts) {
+  for (let n = 0; ; n += 1) {
+    const res = await fetch(url, opts);
+    if ((res.status !== 429 && res.status !== 503) || n >= 3) return res;
+    const header = res.headers.get('Retry-After');
+    const secs = Number(header);
+    let ms = 1000 * 2 ** n + Math.random() * 500;
+    if (header) ms = Number.isFinite(secs) ? secs * 1000 : Date.parse(header) - Date.now() || ms;
+    if (ms > 60000) return res;
+    await sleep(Math.max(500, ms), opts.signal);
+  }
+}
+
+const cachePut = (cache, key, value) => {
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+};
+
+const writeSnapshot = (key, value) => {
+  setTimeout(() => {
+    try {
+      const truncated = value.rows.length > 100;
+      const text = JSON.stringify({
+        ...value,
+        rows: value.rows.slice(0, 100),
+        nextCursor: truncated ? '' : value.nextCursor,
+        nextPage: truncated ? 3 : value.nextPage,
+        hasMore: truncated || value.hasMore
+      });
+      if (text.length > SNAP_MAX_CHARS) return;
+      const store = window.localStorage;
+      const others = Object.keys(store).filter((k) => k.startsWith(SNAP_PREFIX) && k !== SNAP_PREFIX + key);
+      others.slice(0, Math.max(0, others.length - SNAP_MAX_KEYS + 1)).forEach((k) => store.removeItem(k));
+      store.setItem(SNAP_PREFIX + key, text);
+    } catch {
+      /* quota or private mode */
+    }
+  }, 0);
+};
+
+const findScroller = (el) => {
+  for (let p = el; p && p !== document.body; p = p.parentElement) {
+    if (/(auto|scroll)/.test(window.getComputedStyle(p).overflowY) && p.scrollHeight > p.clientHeight) return p;
+  }
+  return document.scrollingElement || document.documentElement;
+};
+
+const viewportOf = (el) => {
+  const scroller = findScroller(el);
+  const isDoc = scroller === document.scrollingElement || scroller === document.documentElement;
+  const top = isDoc ? 0 : scroller.getBoundingClientRect().top;
+  return {
+    scroller,
+    offset: top - el.getBoundingClientRect().top,
+    height: isDoc ? window.innerHeight : scroller.clientHeight
+  };
+};
+
+/* ------------------------------------------------------------------ */
+/* Virtualized list                                                    */
+/* ------------------------------------------------------------------ */
+
+function VirtualRows({ items, renderItem }) {
+  const boxRef = useRef(null);
+  const heightsRef = useRef(new Map());
+  const anchorRef = useRef(null);
+  const [version, setVersion] = useState(0);
+  const [range, setRange] = useState({ start: 0, end: 30 });
+
+  const offsets = useMemo(() => {
+    const heights = heightsRef.current;
+    let sum = 0;
+    let count = 0;
+    heights.forEach((h) => {
+      sum += h;
+      count += 1;
+    });
+    const estimate = count ? sum / count : 72;
+    const out = new Float64Array(items.length + 1);
+    for (let i = 0; i < items.length; i += 1) {
+      out[i + 1] = out[i] + (heights.get(items[i].row.buyer_id) || estimate);
+    }
+    return version >= 0 ? out : null;
+  }, [items, version]);
+
+  const update = useCallback(() => {
+    const el = boxRef.current;
+    if (!el) return;
+    const { offset, height } = viewportOf(el);
+    const indexAt = (y) => {
+      let lo = 0;
+      let hi = items.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (offsets[mid + 1] < y) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+    const first = Math.min(indexAt(offset), Math.max(0, items.length - 1));
+    anchorRef.current =
+      offset > 0 && items[first]
+        ? { key: items[first].row.buyer_id, index: first, top: offsets[first], items }
+        : null;
+    const start = Math.max(0, first - 8);
+    const end = Math.min(items.length, indexAt(offset + height) + 9);
+    setRange((p) => (p.start === start && p.end === end ? p : { start, end }));
+  }, [items, offsets]);
+
+  /* Keep the same member on screen when rows are inserted or re-sorted above it. */
+  useLayoutEffect(() => {
+    const a = anchorRef.current;
+    if (a && a.items !== items && boxRef.current) {
+      const i = items.findIndex((d) => d.row.buyer_id === a.key);
+      if (i >= 0 && Math.abs(i - a.index) <= BATCH_SIZE) {
+        viewportOf(boxRef.current).scroller.scrollTop += offsets[i] - a.top;
+      }
+    }
+    update();
+  }, [items, offsets, update]);
+
+  useEffect(() => {
+    let frame = 0;
+    const onScroll = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        update();
+      });
+    };
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    window.addEventListener('resize', onScroll);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener('scroll', onScroll, { capture: true });
+      window.removeEventListener('resize', onScroll);
+    };
+  }, [update]);
+
+  const start = Math.min(range.start, Math.max(0, items.length - 1));
+  const end = Math.min(range.end, items.length);
+
+  useLayoutEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+    const gap = parseFloat(window.getComputedStyle(el).rowGap) || 0;
+    let changed = false;
+    Array.from(el.children).forEach((child, k) => {
+      const item = items[start + k];
+      const h = child.offsetHeight + gap;
+      if (item && child.offsetHeight && Math.abs((heightsRef.current.get(item.row.buyer_id) || 0) - h) > 1) {
+        heightsRef.current.set(item.row.buyer_id, h);
+        changed = true;
+      }
+    });
+    if (changed) setVersion((v) => v + 1);
+  }, [items, start, end]);
+
+  return (
+    <div
+      ref={boxRef}
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        rowGap: 'inherit',
+        paddingTop: offsets[start],
+        paddingBottom: offsets[items.length] - offsets[end]
+      }}
+    >
+      {items.slice(start, end).map((item, k) => (
+        <div key={item.row.buyer_id} style={{ display: 'flow-root', contain: 'layout style' }}>
+          {renderItem(item, start + k)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /* Small hooks                                                         */
 /* ------------------------------------------------------------------ */
 
@@ -318,8 +526,7 @@ const LegStrip = memo(function LegStrip({
   options,
   value,
   onChange,
-  formatNumber,
-  formatCompactIndian
+  formatNumber
 }) {
   const ref = useRef(null);
   const [edge, setEdge] = useState({ l: false, r: false });
@@ -384,16 +591,12 @@ const LegStrip = memo(function LegStrip({
               role="tab"
               aria-selected={value === o.leg}
               className={`rp-leg${value === o.leg ? ' on' : ''}`}
-              title={`${o.label} • ${formatNumber(o.pv)} PV • ₹ ${formatNumber(o.amt)} • ${formatNumber(o.count)} members`}
+              title={`${o.label} • ${formatNumber(o.count)} members`}
               onClick={() => onChange(o.leg)}
             >
               <span className="rp-leg-top">
                 <span className="lname">{o.label}</span>
                 <span className="cnt">{formatNumber(o.count)}</span>
-              </span>
-              <span className="rp-leg-metrics">
-                <span className="lpv">{formatCompactIndian(o.pv)} PV</span>
-                <span className="lamt">₹{formatCompactIndian(o.amt)}</span>
               </span>
             </button>
           ))}
@@ -825,7 +1028,7 @@ const NotificationCenter = memo(function NotificationCenter({
 /* Row                                                                 */
 /* ------------------------------------------------------------------ */
 
-const ReportRow = memo(function ReportRow({
+function ReportRow({
   item,
   rank,
   screenMode,
@@ -942,7 +1145,15 @@ const ReportRow = memo(function ReportRow({
       )}
     </div>
   );
-});
+}
+
+const ITEM_FIELDS = ['row', 'pv', 'amt', 'isNew', 'isRepeat'];
+
+const Row = memo(ReportRow, (a, b) =>
+  Object.keys(b).every((k) =>
+    k === 'item' ? ITEM_FIELDS.every((f) => a.item[f] === b.item[f]) : a[k] === b[k]
+  )
+);
 
 /* ------------------------------------------------------------------ */
 /* Main component                                                      */
@@ -995,6 +1206,11 @@ export default function ReportsTab({
 
   const modeCacheRef = useRef(new Map());
   const reqRef = useRef(0);
+  const appendReqRef = useRef(0);
+  const rowsRef = useRef([]);
+  const bucketRef = useRef('');
+  const inflightRef = useRef('');
+  const resetKeyRef = useRef(null);
   const searchReqRef = useRef(0);
   const abortRef = useRef(null);
   const searchAbortRef = useRef(null);
@@ -1004,6 +1220,7 @@ export default function ReportsTab({
   const nextPageRef = useRef(2);
   const nextCursorRef = useRef('');
   const appendAbortRef = useRef(null);
+  /* titan-ui-fast-scroll-v1 */
   const loadingMoreRef = useRef(false);
   const rootRef = useRef(null);
 
@@ -1066,7 +1283,9 @@ export default function ReportsTab({
       if (!buyerId || typeof window === 'undefined') return;
       try {
         window.localStorage.setItem(`${NOTIF_STORAGE_PREFIX}${buyerId}`, JSON.stringify(list));
-      } catch {}
+      } catch {
+        /* storage full or blocked */
+      }
     },
     [buyerId]
   );
@@ -1106,7 +1325,9 @@ export default function ReportsTab({
         commitNotifs(normalized);
         setServerUnread(toNum(json.unreadCount));
       }
-    } catch {}
+    } catch {
+      /* alerts retry on next poll */
+    }
   }, [buyerId, apiRoot, buildAuthHeaders, commitNotifs]);
 
   const fetchServerAlertsRef = useRef(fetchServerAlerts);
@@ -1179,7 +1400,9 @@ export default function ReportsTab({
         credentials: 'include',
         body: JSON.stringify({ buyerId })
       });
-    } catch {}
+    } catch {
+      /* server will resync on next poll */
+    }
   }, [buyerId, apiRoot, buildAuthHeaders, commitNotifs]);
 
   const clearNotifs = useCallback(async () => {
@@ -1193,7 +1416,9 @@ export default function ReportsTab({
         headers: buildAuthHeaders(),
         credentials: 'include'
       });
-    } catch {}
+    } catch {
+      /* server will resync on next poll */
+    }
   }, [buyerId, apiRoot, buildAuthHeaders, commitNotifs]);
 
   const openNotifCenter = useCallback(() => {
@@ -1238,7 +1463,7 @@ export default function ReportsTab({
         const params = new URLSearchParams({ buyerId: String(buyerId), q, limit: '40' });
         if (monthKey) params.set('monthKey', String(monthKey).trim());
 
-        const res = await fetch(`${cleanRoot}/lifelines/search?${params.toString()}`, {
+        const res = await fetchRetry(`${cleanRoot}/lifelines/search?${params.toString()}`, {
           method: 'GET',
           headers: buildAuthHeaders(),
           credentials: 'include',
@@ -1272,160 +1497,136 @@ export default function ReportsTab({
 
   const cacheBucketKey = useMemo(() => {
     const leg = legFilter && legFilter !== 'all' ? String(legFilter).trim().toUpperCase() : 'ALL';
-    return `${buyerId}|${monthKey || ''}|${screenMode}|${leg}|${effectiveServerQuery}`;
+    return `${buyerId}|${String(monthKey || '').trim()}|${screenMode}|${leg}|${effectiveServerQuery}`;
   }, [buyerId, monthKey, screenMode, legFilter, effectiveServerQuery]);
+
+  const putRows = useCallback((list) => {
+    rowsRef.current = list;
+    setRows(list);
+  }, []);
 
   const loadMatrix = useCallback(
     async ({ pageNum = 1, cursor = '', append = false, silent = false } = {}) => {
       if (!buyerId) {
-        setRows([]);
+        putRows([]);
         setTotalServerCount(0);
         setServerHasMore(false);
         setMonths([]);
         setServerAvailKeys([]);
         setFetchError('');
         setConnectionBroken(false);
-        nextPageRef.current = 2;
-        nextCursorRef.current = '';
+        setLoading(false);
+        setLoadingMore(false);
         return;
       }
 
-      const cleanRoot = String(apiRoot || '/api').replace(/\/+$/, '');
-      const cleanMonth = String(monthKey || '').trim();
-      const activeLegParam = legFilter && legFilter !== 'all' ? String(legFilter).trim().toUpperCase() : '';
-      const bucketKey = `${buyerId}|${cleanMonth}|${screenMode}|${activeLegParam || 'ALL'}|${effectiveServerQuery}`;
+      const bucketKey = cacheBucketKey;
+      /* single flight: a background refresh never cancels a primary load */
+      if (silent && inflightRef.current === bucketKey) return;
 
-      if (abortRef.current) abortRef.current.abort();
       const controller = new AbortController();
-      abortRef.current = controller;
+      const seqRef = append ? appendReqRef : reqRef;
+      const ctlRef = append ? appendAbortRef : abortRef;
+      ctlRef.current?.abort();
+      ctlRef.current = controller;
+      const rid = ++seqRef.current;
+      const stale = () => rid !== seqRef.current || bucketKey !== bucketRef.current || controller.signal.aborted;
 
-      const rid = ++reqRef.current;
-      const hasCached = !append && modeCacheRef.current.has(bucketKey);
-
-      if (!silent && !hasCached) {
-        if (append) setLoadingMore(true);
-        else setLoading(true);
-        setFetchError('');
-      } else if (append) {
+      if (append) {
         setLoadingMore(true);
+      } else {
+        inflightRef.current = bucketKey;
+        if (!silent) {
+          appendAbortRef.current?.abort();
+          setLoadingMore(false);
+          setLoading(true);
+          setFetchError('');
+        }
       }
 
+      const fail = (message) => {
+        if (!silent && !append && rowsRef.current.length === 0) setFetchError(message);
+      };
+
       try {
-        const params = {
+        const params = new URLSearchParams({
           buyerId: String(buyerId),
           query: effectiveServerQuery,
           limit: String(BATCH_SIZE)
-        };
-        if (append && cursor) params.cursor = cursor;
-        else params.page = String(pageNum);
-        if (cleanMonth) params.monthKey = cleanMonth;
-        if (activeLegParam) params.leg = activeLegParam;
+        });
+        if (append && cursor) params.set('cursor', cursor);
+        else params.set('page', String(pageNum));
+        const cleanMonth = String(monthKey || '').trim();
+        if (cleanMonth) params.set('monthKey', cleanMonth);
+        if (legFilter && legFilter !== 'all') params.set('leg', String(legFilter).trim().toUpperCase());
 
-        const qs = new URLSearchParams(params);
-        const res = await fetch(`${cleanRoot}/lifelines/assistant-query?${qs.toString()}`, {
+        const cleanRoot = String(apiRoot || '/api').replace(/\/+$/, '');
+        const res = await fetchRetry(`${cleanRoot}/lifelines/assistant-query?${params.toString()}`, {
           method: 'GET',
           headers: buildAuthHeaders(),
           credentials: 'include',
           cache: 'no-store',
           signal: controller.signal
         });
-
-        if (rid !== reqRef.current) return;
-
+        if (stale()) return;
         if (res.status === 401) {
           onSessionExpired?.();
           return;
         }
-
         const json = await res.json().catch(() => null);
-        if (rid !== reqRef.current) return;
-
-        if (!res.ok) {
-          if (!silent && !hasCached) {
-            if (!append) setRows([]);
-            setFetchError(json?.message || `Unable to load live report (${res.status}).`);
-          }
+        if (stale()) return;
+        if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+          fail(json?.message || `Unable to load live report (${res.status}).`);
           return;
         }
 
+        const prev = rowsRef.current;
+        const old = modeCacheRef.current.get(bucketKey);
+        /* a silent page-1 refresh must not throw away pages already scrolled */
+        const keepDeep = silent && !append && prev.length > json.data.length;
+        const merged = new Map((append || keepDeep ? prev : []).map((r) => [String(r.buyer_id), r]));
+        json.data.forEach((r) => merged.set(String(r.buyer_id), r));
+        const nextRows = Array.from(merged.values());
+        const rawCount = json.count ?? json.total;
+        const count = rawCount === undefined || rawCount === null ? old?.count || 0 : toNum(rawCount);
+
+        let hasMore =
+          json.data.length > 0 &&
+          (typeof json.hasMore === 'boolean' ? json.hasMore : json.data.length >= BATCH_SIZE);
+        let nextPage = pageNum + 1;
+        let nextCursor = typeof json.nextCursor === 'string' ? json.nextCursor : '';
+        if (keepDeep && old) {
+          ({ hasMore, nextPage, nextCursor } = old);
+        }
+
+        const value = { rows: nextRows, count, hasMore, nextPage, nextCursor, at: Date.now() };
+        cachePut(modeCacheRef.current, bucketKey, value);
+        writeSnapshot(bucketKey, value);
+        nextPageRef.current = nextPage;
+        nextCursorRef.current = nextCursor || '';
+        putRows(nextRows);
+        setServerHasMore(hasMore);
+        setTotalServerCount(count);
         setConnectionBroken(false);
-        if (json?.success && Array.isArray(json.data)) {
-          const srvCount = toNum(json.count ?? json.total ?? json.data.length);
-          const nextHasMore =
-            json.data.length === 0
-              ? false
-              : typeof json.hasMore === 'boolean'
-                ? json.hasMore
-                : json.data.length >= BATCH_SIZE;
-
-          nextPageRef.current = pageNum + 1;
-          nextCursorRef.current = typeof json.nextCursor === 'string' ? json.nextCursor : '';
-          setServerHasMore(nextHasMore);
-
-          setRows((prev) => {
-            const nextRows = !append
-              ? json.data
-              : (() => {
-                  const seen = new Set(prev.map((x) => String(x.buyer_id)));
-                  const merged = [...prev];
-                  for (const item of json.data) {
-                    if (!seen.has(String(item.buyer_id))) {
-                      seen.add(String(item.buyer_id));
-                      merged.push(item);
-                    }
-                  }
-                  return merged;
-                })();
-
-            modeCacheRef.current.set(bucketKey, {
-              rows: nextRows,
-              count: srvCount,
-              hasMore: nextHasMore,
-              nextPage: pageNum + 1,
-              at: Date.now()
-            });
-            try {
-              if (!append && nextRows.length > 0 && pageNum === 1) {
-                window.localStorage.setItem(
-                  'rcm_rp_snap_' + bucketKey,
-                  JSON.stringify({
-                    rows: nextRows.slice(0, 100),
-                    count: srvCount,
-                    hasMore: nextHasMore,
-                    nextPage: pageNum + 1,
-                    at: Date.now()
-                  })
-                );
-              }
-            } catch {}
-            return nextRows;
-          });
-          setTotalServerCount(srvCount);
-          setFetchError('');
-          if (Array.isArray(json.months) && json.months.length > 0) setMonths(json.months);
-          if (Array.isArray(json.availableMonthKeys)) setServerAvailKeys(json.availableMonthKeys);
-        } else if (!silent && !append && !hasCached) {
-          setRows([]);
-          setServerHasMore(false);
-        }
+        setFetchError('');
+        if (Array.isArray(json.months) && json.months.length > 0) setMonths(json.months);
+        if (Array.isArray(json.availableMonthKeys)) setServerAvailKeys(json.availableMonthKeys);
       } catch (e) {
-        if (e?.name === 'AbortError') return;
-        if (rid === reqRef.current) {
-          setConnectionBroken(true);
-          setServerHasMore(false);
-          if (!silent && !hasCached) {
-            if (!append) setRows([]);
-            setFetchError('Could not reach the server. Check your connection and tap Retry.');
-          }
-        }
+        if (e?.name === 'AbortError' || stale()) return;
+        setConnectionBroken(true);
+        fail('Could not reach the server. Check your connection and tap Retry.');
       } finally {
-        if (rid === reqRef.current) {
-          setLoading(false);
-          setLoadingMore(false);
+        if (rid === seqRef.current) {
+          if (append) {
+            setLoadingMore(false);
+          } else {
+            inflightRef.current = '';
+            setLoading(false);
+          }
         }
       }
     },
-    [buyerId, monthKey, screenMode, legFilter, effectiveServerQuery, apiRoot, buildAuthHeaders, onSessionExpired]
+    [buyerId, monthKey, legFilter, effectiveServerQuery, cacheBucketKey, apiRoot, buildAuthHeaders, onSessionExpired, putRows]
   );
 
   const triggerLiveAlertCheck = useCallback(async () => {
@@ -1455,7 +1656,6 @@ export default function ReportsTab({
           setLiveCheckBanner('Live check complete · Your group alerts are up to date.');
         }
       }
-      nextPageRef.current = 2;
       loadMatrix({ pageNum: 1, append: false, silent: true });
     } catch {
       setLiveCheckBanner('Could not complete live check right now.');
@@ -1468,40 +1668,47 @@ export default function ReportsTab({
   loadMatrixRef.current = loadMatrix;
 
   useEffect(() => {
+    bucketRef.current = cacheBucketKey;
+    inflightRef.current = '';
     setConnectionBroken(false);
+    setFetchError('');
+    setLoadingMore(false);
+
     let cached = modeCacheRef.current.get(cacheBucketKey);
-    if (!cached && typeof window !== 'undefined') {
+    if (cached && Date.now() - cached.at > CACHE_TTL_MS) cached = null;
+    if (!cached) {
       try {
-        const rawSnap = window.localStorage.getItem('rcm_rp_snap_' + cacheBucketKey);
-        if (rawSnap) {
-          const parsedSnap = JSON.parse(rawSnap);
-          if (parsedSnap && Array.isArray(parsedSnap.rows) && parsedSnap.rows.length > 0) {
-            cached = parsedSnap;
-            modeCacheRef.current.set(cacheBucketKey, parsedSnap);
-          }
-        }
-      } catch {}
-    }
-    if (cached && Array.isArray(cached.rows) && cached.rows.length > 0) {
-      setRows(cached.rows);
-      setTotalServerCount(cached.count || cached.rows.length);
-      nextPageRef.current = Number(cached.nextPage) || 2;
-      setServerHasMore(typeof cached.hasMore === 'boolean' ? cached.hasMore : true);
-      setFetchError('');
-      setLoading(false);
-      if (Date.now() - Number(cached.at || 0) >= 20000) {
-        loadMatrixRef.current?.({ pageNum: 1, append: false, silent: true });
+        cached = JSON.parse(window.localStorage.getItem(SNAP_PREFIX + cacheBucketKey));
+      } catch {
+        /* bad snapshot */
       }
-    } else {
-      setRows([]);
-      nextPageRef.current = 2;
-      setServerHasMore(true);
-      loadMatrixRef.current?.({ pageNum: 1, append: false, silent: false });
     }
+    const hit = Array.isArray(cached?.rows) && cached.rows.length > 0;
+    if (hit) cachePut(modeCacheRef.current, cacheBucketKey, cached);
+    putRows(hit ? cached.rows : []);
+    setTotalServerCount(hit ? cached.count || 0 : 0);
+    setServerHasMore(hit ? cached.hasMore !== false : true);
+    nextPageRef.current = (hit && Number(cached.nextPage)) || 2;
+    nextCursorRef.current = (hit && cached.nextCursor) || '';
+    setLoading(!hit);
+
+    /* debounce so rapid leg / month taps send one request */
+    const fresh = hit && Date.now() - Number(cached.at || 0) < 20000;
+    const timer = fresh ? null : setTimeout(() => loadMatrixRef.current?.({ silent: hit }), 150);
     return () => {
-      if (abortRef.current) abortRef.current.abort();
+      clearTimeout(timer);
+      abortRef.current?.abort();
+      appendAbortRef.current?.abort();
     };
-  }, [cacheBucketKey]);
+  }, [cacheBucketKey, putRows]);
+
+  useLayoutEffect(() => {
+    const key = `${buyerId}|${monthKey}|${screenMode}|${legFilter}|${searchInput.trim()}`;
+    if (resetKeyRef.current !== null && resetKeyRef.current !== key && rootRef.current) {
+      findScroller(rootRef.current).scrollTop = 0;
+    }
+    resetKeyRef.current = key;
+  }, [buyerId, monthKey, screenMode, legFilter, searchInput]);
 
   const lastCrawlPollRef = useRef(0);
 
@@ -1513,7 +1720,6 @@ export default function ReportsTab({
       const now = Date.now();
       if (!force && now - lastCrawlPollRef.current < 15000) return;
       lastCrawlPollRef.current = now;
-      nextPageRef.current = 2;
       loadMatrixRef.current?.({ pageNum: 1, append: false, silent: true });
       if (now - lastAlertPollRef.current >= 12000) {
         lastAlertPollRef.current = now;
@@ -1663,7 +1869,7 @@ export default function ReportsTab({
         if (b.pv !== a.pv) return b.pv - a.pv;
         return Number(b.isNew) - Number(a.isNew);
       }
-      return String(a.row.name || '').localeCompare(String(b.row.name || ''));
+      return collator.compare(a.row.name || '', b.row.name || '');
     });
   }, [decorated, screenMode, legFilter, searchInput, searchMatches]);
 
@@ -1680,13 +1886,15 @@ export default function ReportsTab({
     [showTop10Showcase, viewRows]
   );
 
-  const targetMaxRows = Math.max(totalServerCount, activeLegOption?.count || 0);
+  const loadedCount = rows.length;
+  const serverTotalCount =
+    serverQuery && screenMode === 'active' ? totalServerCount : activeLegOption?.count || totalServerCount;
   const hasMoreFromServer = serverHasMore && !connectionBroken && !hasSearch && rows.length > 0;
 
   const loadNextPage = useCallback(() => {
     if (loading || loadingMoreRef.current || connectionBroken || !hasMoreFromServer) return;
     loadingMoreRef.current = true;
-    loadMatrix({ pageNum: nextPageRef.current, cursor: nextCursorRef.current, append: true, silent: false });
+    loadMatrix({ pageNum: nextPageRef.current, cursor: nextCursorRef.current, append: true });
   }, [loading, connectionBroken, hasMoreFromServer, loadMatrix]);
 
   useEffect(() => {
@@ -1833,7 +2041,6 @@ export default function ReportsTab({
         value={legFilter}
         onChange={setLegFilter}
         formatNumber={formatNumber}
-        formatCompactIndian={formatCompactIndian}
       />
 
       <div className="rp-search">
@@ -1869,6 +2076,12 @@ export default function ReportsTab({
         </div>
       </div>
 
+      <p role="status" style={{ margin: '8px 0', fontSize: 12, opacity: 0.75 }}>
+        {hasSearch
+          ? `${formatNumber(viewRows.length)} matches`
+          : `Showing ${formatNumber(viewRows.length)} of ${formatNumber(serverTotalCount)} · Option A Team`}
+      </p>
+
       <div className="rp-list" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
         {(loading || searchingTree) && viewRows.length === 0 ? (
           <div className="rp-empty">
@@ -1886,7 +2099,6 @@ export default function ReportsTab({
               className="rp-btn primary"
               onClick={() => {
                 setConnectionBroken(false);
-                nextPageRef.current = 2;
                 loadMatrix({ pageNum: 1, append: false, silent: false });
               }}
             >
@@ -1907,11 +2119,10 @@ export default function ReportsTab({
               </div>
             )}
 
-            {viewRows.map((item, i) => {
-              const rank = i + 1;
-              const isTop10Row = showTop10Showcase && rank <= 10 && item.pv > 0;
-              return (
-                <React.Fragment key={item.row.buyer_id}>
+            <VirtualRows
+              items={viewRows}
+              renderItem={(item, i) => (
+                <>
                   {showTop10Showcase && i === 10 && (
                     <div className="rp-rest-divider" aria-hidden="true">
                       <span>
@@ -1920,25 +2131,25 @@ export default function ReportsTab({
                       </span>
                     </div>
                   )}
-                  <ReportRow
+                  <Row
                     item={item}
-                    rank={rank}
+                    rank={i + 1}
                     screenMode={screenMode}
                     showFlag={showFlags}
-                    isTop10={isTop10Row}
+                    isTop10={showTop10Showcase && i < 10 && item.pv > 0}
                     onOpen={onOpenMember}
                     formatNumber={formatNumber}
                     formatCompactIndian={formatCompactIndian}
                   />
-                </React.Fragment>
-              );
-            })}
+                </>
+              )}
+            />
 
             {hasMoreFromServer && (
               <div ref={sentinelRef} className="rp-more" aria-live="polite">
                 <span className="rp-spin sm" />
                 <span>
-                  Loaded {formatNumber(rows.length)} of {formatNumber(targetMaxRows)}
+                  Loaded {formatNumber(loadedCount)} of {formatNumber(serverTotalCount)}
                 </span>
               </div>
             )}
