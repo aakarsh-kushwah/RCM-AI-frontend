@@ -26,6 +26,8 @@ const MIN_LOADER_MS = 450;
 const PULL_TRIGGER = 64;
 const REFRESH_COOLDOWN_MS = 2000;
 const OVERVIEW_CACHE_TTL_MS = 30000;
+const OVERVIEW_SNAP_MAX_AGE_MS = 5 * 60 * 1000;
+const OVERVIEW_PAST_SNAP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const SYNC_COMPLETE_COOLDOWN_MS = 5000;
 
 const EMPTY_PURCHASERS_PAYLOAD = {
@@ -81,10 +83,17 @@ const store = {
 
 function readOverviewSnap(id, mKey, isPast = false) {
   if (!id || !mKey) return null;
+  const key = 'rcm_ov_snap_' + id + ':' + mKey + ':' + (isPast ? 1 : 0);
   try {
-    const raw = store.get('rcm_ov_snap_' + id + ':' + mKey + ':' + (isPast ? 1 : 0));
+    const raw = store.get(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
+    const maxAge = isPast ? OVERVIEW_PAST_SNAP_MAX_AGE_MS : OVERVIEW_SNAP_MAX_AGE_MS;
+    const age = Date.now() - Number(parsed?.at || 0);
+    if (!parsed?.at || age < 0 || age > maxAge) {
+      store.del(key);
+      return null;
+    }
     if (parsed && parsed.data) {
       const d = parsed.data;
       const pv = Number(d.total_pv ?? d.totals?.totalPv ?? 0);
@@ -559,7 +568,11 @@ export default function LifelinesPage() {
         const snapRaw = localStorage.getItem('rcm_ov_snap_' + cacheKey);
         if (snapRaw) {
           const snap = JSON.parse(snapRaw);
-          if (snap?.data) {
+          const maxAge = isPast ? OVERVIEW_PAST_SNAP_MAX_AGE_MS : OVERVIEW_SNAP_MAX_AGE_MS;
+          const age = Date.now() - Number(snap?.at || 0);
+          if (!snap?.at || age < 0 || age > maxAge) {
+            try { localStorage.removeItem('rcm_ov_snap_' + cacheKey); } catch (_) {}
+          } else if (snap?.data) {
             const sd = snap.data;
             const sPv = Number(sd.total_pv ?? sd.totals?.totalPv ?? 0);
             const sLegs = Array.isArray(sd.legs) ? sd.legs.length : (Array.isArray(sd.directLegs) ? sd.directLegs.length : 0);

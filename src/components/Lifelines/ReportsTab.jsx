@@ -341,13 +341,11 @@ const cachePut = (cache, key, value) => {
 const writeSnapshot = (key, value) => {
   setTimeout(() => {
     try {
-      const truncated = value.rows.length > 100;
+      // Only persist clean page-1 snapshots with their true server cursor (never wipe cursor on deep scroll)
+      if (value.rows.length > BATCH_SIZE) return;
       const text = JSON.stringify({
         ...value,
-        rows: value.rows.slice(0, 100),
-        nextCursor: truncated ? '' : value.nextCursor,
-        nextPage: truncated ? 3 : value.nextPage,
-        hasMore: truncated || value.hasMore
+        rows: value.rows.slice(0, BATCH_SIZE)
       });
       if (text.length > SNAP_MAX_CHARS) return;
       const store = window.localStorage;
@@ -1185,11 +1183,13 @@ export default function ReportsTab({
   const [searchMatches, setSearchMatches] = useState(null);
   const [searchingTree, setSearchingTree] = useState(false);
   const [totalServerCount, setTotalServerCount] = useState(0);
+  const [serverLegCounts, setServerLegCounts] = useState({ key: '', legs: null });
   const [serverHasMore, setServerHasMore] = useState(true);
   const [months, setMonths] = useState([]);
   const [serverAvailKeys, setServerAvailKeys] = useState([]);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [appendError, setAppendError] = useState('');
   const [fetchError, setFetchError] = useState('');
   const [connectionBroken, setConnectionBroken] = useState(false);
   const [screenMode, setScreenMode] = useState('active');
@@ -1516,7 +1516,9 @@ export default function ReportsTab({
         setFetchError('');
         setConnectionBroken(false);
         setLoading(false);
+        loadingMoreRef.current = false;
         setLoadingMore(false);
+        setAppendError('');
         return;
       }
 
@@ -1533,12 +1535,16 @@ export default function ReportsTab({
       const stale = () => rid !== seqRef.current || bucketKey !== bucketRef.current || controller.signal.aborted;
 
       if (append) {
+        loadingMoreRef.current = true;
         setLoadingMore(true);
+        setAppendError('');
       } else {
         inflightRef.current = bucketKey;
         if (!silent) {
           appendAbortRef.current?.abort();
+          loadingMoreRef.current = false;
           setLoadingMore(false);
+          setAppendError('');
           setLoading(true);
           setFetchError('');
         }
@@ -1576,17 +1582,25 @@ export default function ReportsTab({
         const json = await res.json().catch(() => null);
         if (stale()) return;
         if (!res.ok || !json?.success || !Array.isArray(json.data)) {
-          fail(json?.message || `Unable to load live report (${res.status}).`);
+          const msg = json?.message || `Unable to load live report (${res.status}).`;
+          if (append) setAppendError(msg);
+          else fail(msg);
           return;
         }
 
         const prev = rowsRef.current;
         const old = modeCacheRef.current.get(bucketKey);
-        /* a silent page-1 refresh must not throw away pages already scrolled */
+        /* a silent page-1 refresh must not corrupt cursor order of pages already scrolled */
         const keepDeep = silent && !append && prev.length > json.data.length;
-        const merged = new Map((append || keepDeep ? prev : []).map((r) => [String(r.buyer_id), r]));
-        json.data.forEach((r) => merged.set(String(r.buyer_id), r));
-        const nextRows = Array.from(merged.values());
+        let nextRows;
+        if (keepDeep) {
+          const freshById = new Map(json.data.map((r) => [String(r.buyer_id), r]));
+          nextRows = prev.map((r) => freshById.get(String(r.buyer_id)) || r);
+        } else {
+          const merged = new Map((append ? prev : []).map((r) => [String(r.buyer_id), r]));
+          json.data.forEach((r) => merged.set(String(r.buyer_id), r));
+          nextRows = Array.from(merged.values());
+        }
         const rawCount = json.count ?? json.total;
         const count = rawCount === undefined || rawCount === null ? old?.count || 0 : toNum(rawCount);
 
@@ -1609,15 +1623,24 @@ export default function ReportsTab({
         setTotalServerCount(count);
         setConnectionBroken(false);
         setFetchError('');
+        setAppendError('');
+        if (json.legCounts && typeof json.legCounts === 'object') {
+          setServerLegCounts({ key: `${buyerId}|${cleanMonth}`, legs: json.legCounts });
+        }
         if (Array.isArray(json.months) && json.months.length > 0) setMonths(json.months);
         if (Array.isArray(json.availableMonthKeys)) setServerAvailKeys(json.availableMonthKeys);
       } catch (e) {
         if (e?.name === 'AbortError' || stale()) return;
-        setConnectionBroken(true);
-        fail('Could not reach the server. Check your connection and tap Retry.');
+        if (append) {
+          setAppendError('Connection slow or timed out. Tap to load next records.');
+        } else {
+          setConnectionBroken(true);
+          fail('Could not reach the server. Check your connection and tap Retry.');
+        }
       } finally {
         if (rid === seqRef.current) {
           if (append) {
+            loadingMoreRef.current = false;
             setLoadingMore(false);
           } else {
             inflightRef.current = '';
@@ -1672,13 +1695,20 @@ export default function ReportsTab({
     inflightRef.current = '';
     setConnectionBroken(false);
     setFetchError('');
+    setAppendError('');
+    loadingMoreRef.current = false;
     setLoadingMore(false);
 
     let cached = modeCacheRef.current.get(cacheBucketKey);
-    if (cached && Date.now() - cached.at > CACHE_TTL_MS) cached = null;
+    let fromMemory = Boolean(cached);
+    if (cached && Date.now() - Number(cached.at || 0) > CACHE_TTL_MS) {
+      cached = null;
+      fromMemory = false;
+    }
     if (!cached) {
       try {
-        cached = JSON.parse(window.localStorage.getItem(SNAP_PREFIX + cacheBucketKey));
+        const snap = JSON.parse(window.localStorage.getItem(SNAP_PREFIX + cacheBucketKey));
+        if (snap && Date.now() - Number(snap.at || 0) <= CACHE_TTL_MS) cached = snap;
       } catch {
         /* bad snapshot */
       }
@@ -1692,9 +1722,9 @@ export default function ReportsTab({
     nextCursorRef.current = (hit && cached.nextCursor) || '';
     setLoading(!hit);
 
-    /* debounce so rapid leg / month taps send one request */
-    const fresh = hit && Date.now() - Number(cached.at || 0) < 20000;
-    const timer = fresh ? null : setTimeout(() => loadMatrixRef.current?.({ silent: hit }), 150);
+    /* Always fetch fresh server data when restored from localStorage; skip only on very fresh in-memory hit */
+    const fresh = fromMemory && hit && Date.now() - Number(cached.at || 0) < 15000;
+    const timer = fresh ? null : setTimeout(() => loadMatrixRef.current?.({ silent: hit }), 120);
     return () => {
       clearTimeout(timer);
       abortRef.current?.abort();
@@ -1808,13 +1838,37 @@ export default function ReportsTab({
     [sourceRows, effectiveMonth, primaryMonth, currentMonthKey]
   );
 
+  const liveCountsKey = `${buyerId}|${String(monthKey || '').trim()}`;
+  const liveLegsMap = serverLegCounts.key === liveCountsKey ? serverLegCounts.legs : null;
+
+  const canonicalTabs = useMemo(() => {
+    if (!liveLegsMap) {
+      return {
+        active: toNum(activeCount),
+        inactive: toNum(inactiveCount),
+        terminated: toNum(terminatedCount)
+      };
+    }
+    let active = 0;
+    let inactive = 0;
+    let terminated = 0;
+    Object.values(liveLegsMap).forEach((v) => {
+      active += toNum(v?.active);
+      inactive += toNum(v?.inactive);
+      terminated += toNum(v?.terminated);
+    });
+    return { active, inactive, terminated };
+  }, [liveLegsMap, activeCount, inactiveCount, terminatedCount]);
+
   const legOptions = useMemo(() => {
     const perLegs = directLegs.map((l, i) => {
-      const letter = l.leg || String.fromCharCode(65 + i);
+      const letter = String(l.leg || String.fromCharCode(65 + i)).toUpperCase();
       const officialPv = screenMode === 'active' ? toNum(l.total_leg_subtree_pv ?? l.pv ?? 0) : 0;
       const officialAmt = screenMode === 'active' ? toNum(l.total_leg_repurchase_amt ?? l.repurchase_amt ?? 0) : 0;
-      const officialCount =
-        screenMode === 'active'
+      const liveLeg = liveLegsMap ? liveLegsMap[letter] : null;
+      const officialCount = liveLeg
+        ? toNum(liveLeg[screenMode])
+        : screenMode === 'active'
           ? toNum(l.active_purchasers ?? l.active_members ?? 0)
           : screenMode === 'inactive'
             ? toNum(l.inactive_members ?? 0)
@@ -1823,8 +1877,9 @@ export default function ReportsTab({
     });
 
     const legsSumCount = perLegs.reduce((sum, lg) => sum + lg.count, 0);
-    const screenTotalCount =
-      screenMode === 'active'
+    const screenTotalCount = liveLegsMap
+      ? canonicalTabs[screenMode]
+      : screenMode === 'active'
         ? Math.max(toNum(activeCount), legsSumCount)
         : screenMode === 'inactive'
           ? legsSumCount > 0 ? legsSumCount : toNum(inactiveCount)
@@ -1840,7 +1895,7 @@ export default function ReportsTab({
       },
       ...perLegs
     ];
-  }, [directLegs, screenMode, activeCount, inactiveCount, terminatedCount, totalNetworkPv, totalTeamRepurchaseAmt]);
+  }, [directLegs, liveLegsMap, canonicalTabs, screenMode, activeCount, inactiveCount, terminatedCount, totalNetworkPv, totalTeamRepurchaseAmt]);
 
   const viewRows = useMemo(() => {
     const q = searchInput.trim().toLowerCase();
@@ -1888,28 +1943,29 @@ export default function ReportsTab({
 
   const loadedCount = rows.length;
   const serverTotalCount =
-    serverQuery && screenMode === 'active' ? totalServerCount : activeLegOption?.count || totalServerCount;
+    totalServerCount > 0 ? totalServerCount : activeLegOption?.count || 0;
   const hasMoreFromServer = serverHasMore && !connectionBroken && !hasSearch && rows.length > 0;
 
   const loadNextPage = useCallback(() => {
     if (loading || loadingMoreRef.current || connectionBroken || !hasMoreFromServer) return;
     loadingMoreRef.current = true;
+    setAppendError('');
     loadMatrix({ pageNum: nextPageRef.current, cursor: nextCursorRef.current, append: true });
   }, [loading, connectionBroken, hasMoreFromServer, loadMatrix]);
 
   useEffect(() => {
-    if (!hasMoreFromServer || connectionBroken) return undefined;
+    if (!hasMoreFromServer || connectionBroken || appendError || loadingMore) return undefined;
     const node = sentinelRef.current;
     if (!node || typeof IntersectionObserver === 'undefined') return undefined;
     const obs = new IntersectionObserver(
       (entries) => {
         if (entries[0]?.isIntersecting && !loadingMoreRef.current) loadNextPage();
       },
-      { rootMargin: '240px 0px' }
+      { rootMargin: '600px 0px' }
     );
     obs.observe(node);
     return () => obs.disconnect();
-  }, [hasMoreFromServer, connectionBroken, loadNextPage, viewRows.length]);
+  }, [hasMoreFromServer, connectionBroken, appendError, loadingMore, loadNextPage, viewRows.length]);
 
   const totals = useMemo(() => {
     if (hasSearch) {
@@ -1944,9 +2000,9 @@ export default function ReportsTab({
   /* ---------------- render ---------------- */
 
   const modeMeta = {
-    active: { title: 'Active purchasers', sub: 'Members who purchased this month', count: activeCount },
-    inactive: { title: 'Inactive members', sub: 'No purchase this month', count: inactiveCount },
-    terminated: { title: 'Terminated members', sub: 'Accounts no longer active', count: terminatedCount }
+    active: { title: 'Active purchasers', sub: 'Members who purchased this month', count: canonicalTabs.active },
+    inactive: { title: 'Inactive members', sub: 'No purchase this month', count: canonicalTabs.inactive },
+    terminated: { title: 'Terminated members', sub: 'Accounts no longer active', count: canonicalTabs.terminated }
   }[screenMode];
 
   const selectedLabel = selectedOpt ? selectedOpt.label : formatMonthKeyLabel(monthKey);
@@ -1963,9 +2019,9 @@ export default function ReportsTab({
       <div className="rp-seg" role="tablist" aria-label="Report view" style={{ '--i': SCREEN_MODES.indexOf(screenMode) }}>
         <span className="rp-seg-thumb" aria-hidden="true" />
         {[
-          { id: 'active', label: 'Active', icon: UserCheck, count: activeCount },
-          { id: 'inactive', label: 'Inactive', icon: UserX, count: inactiveCount },
-          { id: 'terminated', label: 'Terminated', icon: ShieldAlert, count: terminatedCount }
+          { id: 'active', label: 'Active', icon: UserCheck, count: canonicalTabs.active },
+          { id: 'inactive', label: 'Inactive', icon: UserX, count: canonicalTabs.inactive },
+          { id: 'terminated', label: 'Terminated', icon: ShieldAlert, count: canonicalTabs.terminated }
         ].map((t) => {
           const Icon = t.icon;
           return (
@@ -2147,10 +2203,23 @@ export default function ReportsTab({
 
             {hasMoreFromServer && (
               <div ref={sentinelRef} className="rp-more" aria-live="polite">
-                <span className="rp-spin sm" />
-                <span>
-                  Loaded {formatNumber(loadedCount)} of {formatNumber(serverTotalCount)}
-                </span>
+                {appendError ? (
+                  <button type="button" className="rp-retry" onClick={loadNextPage}>
+                    {appendError} ({formatNumber(loadedCount)}/{formatNumber(serverTotalCount)})
+                  </button>
+                ) : (
+                  <>
+                    {loadingMore && <span className="rp-spin sm" />}
+                    <span>
+                      Loaded {formatNumber(loadedCount)} of {formatNumber(serverTotalCount)}
+                    </span>
+                    {!loadingMore && (
+                      <button type="button" className="rp-retry" onClick={loadNextPage} style={{ marginLeft: 8 }}>
+                        Load more
+                      </button>
+                    )}
+                  </>
+                )}
               </div>
             )}
             {!hasMoreFromServer && viewRows.length > BATCH_SIZE && (
