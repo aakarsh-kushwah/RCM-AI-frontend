@@ -13,20 +13,69 @@ import { getMessaging, getToken, deleteToken, onMessage, isSupported } from 'fir
 // ⚙️ CONFIGURATION & CONSTANTS (Declared outside hook to prevent re-renders)
 // ============================================================
 const FIREBASE_CONFIG = {
-  apiKey: process.env.REACT_APP_FIREBASE_API_KEY || "AIzaSyDLGr5muEwrOAn9je3fDqVQbRatWmnmJFo",
-  authDomain: process.env.REACT_APP_FIREBASE_AUTH_DOMAIN || "rcm-ai-assistance-app.firebaseapp.com",
-  projectId: process.env.REACT_APP_FIREBASE_PROJECT_ID || "rcm-ai-assistance-app",
-  storageBucket: process.env.REACT_APP_FIREBASE_STORAGE_BUCKET || "rcm-ai-assistance-app.firebasestorage.app",
-  messagingSenderId: process.env.REACT_APP_FIREBASE_MESSAGING_SENDER_ID || "944167924646",
-  appId: process.env.REACT_APP_FIREBASE_APP_ID || "1:944167924646:web:a13b7916e7e62c26eb1567",
-  measurementId: process.env.REACT_APP_FIREBASE_MEASUREMENT_ID || "G-33RYFBM4V0",
+  apiKey: process.env.REACT_APP_FIREBASE_API_KEY || "AIzaSyC9SKf-0yr2ROl5rN0xOGY8lfn_HBBZZ9o",
+  authDomain: process.env.REACT_APP_FIREBASE_AUTH_DOMAIN || "a-b-teamdekho.firebaseapp.com",
+  projectId: process.env.REACT_APP_FIREBASE_PROJECT_ID || "a-b-teamdekho",
+  storageBucket: process.env.REACT_APP_FIREBASE_STORAGE_BUCKET || "a-b-teamdekho.firebasestorage.app",
+  messagingSenderId: process.env.REACT_APP_FIREBASE_MESSAGING_SENDER_ID || "952427097308",
+  appId: process.env.REACT_APP_FIREBASE_APP_ID || "1:952427097308:web:ef02981317ffef0b179819",
+  measurementId: process.env.REACT_APP_FIREBASE_MEASUREMENT_ID || "G-5JS6KXEM0S",
 };
 
-const VAPID_KEY = process.env.REACT_APP_VAPID_KEY || "BNJKkgGbvN5ogX9VItoSWONpiH8rGh35N46hu-p8vi__iUVdlgaz8k4kgwUTsscsFCpWwV9QwqVQkGQhr88sNR8";
+const VAPID_KEY = process.env.REACT_APP_FIREBASE_VAPID_KEY || process.env.REACT_APP_VAPID_KEY || "BDQRZHaPZvHtGb3G4j_QwJRjti6qGyypEJ2IKU5qldL9Hmzq-aPJ-3HHUnsJQchrZjE2-IVb0m3B_ITkgcJUf3g";
 const API_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000';
 
 const TOKEN_STORAGE_KEY = 'rcm_push_token';
 const LAST_SYNC_KEY = 'rcm_push_last_sync';
+const PROJECT_STORAGE_KEY = 'rcm_push_project_id';
+
+// Auto-migrate browser PushSubscription when Firebase project / VAPID key changes
+const getTokenWithAutoMigrate = async (messaging, registration, forceReset = false) => {
+  const needsMigration =
+    forceReset ||
+    (typeof window !== 'undefined' &&
+      localStorage.getItem(PROJECT_STORAGE_KEY) !== FIREBASE_CONFIG.projectId);
+
+  if (needsMigration) {
+    try {
+      const existingSub = await registration.pushManager?.getSubscription();
+      if (existingSub) {
+        await existingSub.unsubscribe();
+      }
+      await registration.update().catch(() => {});
+    } catch (err) {
+      console.warn('[FCM] Legacy subscription cleanup warning:', err?.message || err);
+    }
+  }
+
+  try {
+    const token = await getToken(messaging, {
+      vapidKey: VAPID_KEY,
+      serviceWorkerRegistration: registration,
+    });
+    if (token && typeof window !== 'undefined') {
+      localStorage.setItem(PROJECT_STORAGE_KEY, FIREBASE_CONFIG.projectId);
+    }
+    return token;
+  } catch (err) {
+    const msg = String(err?.message || err || '');
+    if (!needsMigration && /applicationServerKey|different|InvalidStateError|sender/i.test(msg)) {
+      const existingSub = await registration.pushManager?.getSubscription().catch(() => null);
+      if (existingSub) {
+        await existingSub.unsubscribe().catch(() => {});
+      }
+      const retryToken = await getToken(messaging, {
+        vapidKey: VAPID_KEY,
+        serviceWorkerRegistration: registration,
+      });
+      if (retryToken && typeof window !== 'undefined') {
+        localStorage.setItem(PROJECT_STORAGE_KEY, FIREBASE_CONFIG.projectId);
+      }
+      return retryToken;
+    }
+    throw err;
+  }
+};
 const SYNC_INTERVAL_MS = 24 * 60 * 60 * 1000; // Sync token with backend once every 24 hours
 
 // Safe Toast logger fallback
@@ -208,9 +257,10 @@ const usePushNotification = () => {
     const storedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
     const lastSync = parseInt(localStorage.getItem(LAST_SYNC_KEY) || '0', 10);
     const isTokenStale = Date.now() - lastSync > SYNC_INTERVAL_MS;
+    const needsProjectMigration = localStorage.getItem(PROJECT_STORAGE_KEY) !== FIREBASE_CONFIG.projectId;
 
-    // Skip network request if token was synced recently
-    if (storedToken && !isTokenStale) {
+    // Skip network request if token was synced recently and belongs to current Firebase project
+    if (storedToken && !isTokenStale && !needsProjectMigration) {
       setEnabled(true);
       return;
     }
@@ -224,13 +274,10 @@ const usePushNotification = () => {
         return;
       }
 
-      const freshToken = await getToken(messagingRef.current, {
-        vapidKey: VAPID_KEY,
-        serviceWorkerRegistration: registration,
-      });
+      const freshToken = await getTokenWithAutoMigrate(messagingRef.current, registration, needsProjectMigration);
 
       if (freshToken) {
-        if (freshToken !== storedToken || isTokenStale) {
+        if (freshToken !== storedToken || isTokenStale || needsProjectMigration) {
           console.log('[FCM] Syncing token with backend...');
           await saveTokenToBackend(freshToken);
         } else {
@@ -267,10 +314,7 @@ const usePushNotification = () => {
         const registration = await getOrRegisterServiceWorker();
         if (!registration) throw new Error('Service Worker failed to activate.');
 
-        const token = await getToken(messaging, {
-          vapidKey: VAPID_KEY,
-          serviceWorkerRegistration: registration,
-        });
+        const token = await getTokenWithAutoMigrate(messaging, registration);
 
         if (token) {
           await saveTokenToBackend(token);

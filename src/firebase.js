@@ -2,20 +2,20 @@ import { initializeApp } from "firebase/app";
 import { getMessaging, getToken, onMessage } from "firebase/messaging";
 
 const firebaseConfig = {
-  apiKey: process.env.REACT_APP_FIREBASE_API_KEY || "AIzaSyDLGr5muEwrOAn9je3fDqVQbRatWmnmJFo",
-  authDomain: process.env.REACT_APP_FIREBASE_AUTH_DOMAIN || "rcm-ai-assistance-app.firebaseapp.com",
-  projectId: process.env.REACT_APP_FIREBASE_PROJECT_ID || "rcm-ai-assistance-app",
-  storageBucket: process.env.REACT_APP_FIREBASE_STORAGE_BUCKET || "rcm-ai-assistance-app.firebasestorage.app",
-  messagingSenderId: process.env.REACT_APP_FIREBASE_MESSAGING_SENDER_ID || "944167924646",
-  appId: process.env.REACT_APP_FIREBASE_APP_ID || "1:944167924646:web:a13b7916e7e62c26eb1567",
-  measurementId: process.env.REACT_APP_FIREBASE_MEASUREMENT_ID || "G-33RYFBM4V0"
+  apiKey: process.env.REACT_APP_FIREBASE_API_KEY || "AIzaSyC9SKf-0yr2ROl5rN0xOGY8lfn_HBBZZ9o",
+  authDomain: process.env.REACT_APP_FIREBASE_AUTH_DOMAIN || "a-b-teamdekho.firebaseapp.com",
+  projectId: process.env.REACT_APP_FIREBASE_PROJECT_ID || "a-b-teamdekho",
+  storageBucket: process.env.REACT_APP_FIREBASE_STORAGE_BUCKET || "a-b-teamdekho.firebasestorage.app",
+  messagingSenderId: process.env.REACT_APP_FIREBASE_MESSAGING_SENDER_ID || "952427097308",
+  appId: process.env.REACT_APP_FIREBASE_APP_ID || "1:952427097308:web:ef02981317ffef0b179819",
+  measurementId: process.env.REACT_APP_FIREBASE_MEASUREMENT_ID || "G-5JS6KXEM0S"
 };
 
 const app = initializeApp(firebaseConfig);
 const messaging = getMessaging(app);
 
 // Your VAPID Key
-const VAPID_KEY = "BNJKkgGbvN5ogX9VItoSWONpiH8rGh35N46hu-p8vi__iUVdlgaz8k4kgwUTsscsFCpWwV9QwqVQkGQhr88sNR8"; 
+const VAPID_KEY = process.env.REACT_APP_FIREBASE_VAPID_KEY || process.env.REACT_APP_VAPID_KEY || "BDQRZHaPZvHtGb3G4j_QwJRjti6qGyypEJ2IKU5qldL9Hmzq-aPJ-3HHUnsJQchrZjE2-IVb0m3B_ITkgcJUf3g"; 
 
 export const requestForToken = async () => {
   try {

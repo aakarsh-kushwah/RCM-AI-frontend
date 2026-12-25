@@ -39,13 +39,13 @@ importScripts('https://www.gstatic.com/firebasejs/9.0.0/firebase-app-compat.js')
 importScripts('https://www.gstatic.com/firebasejs/9.0.0/firebase-messaging-compat.js');
 
 const firebaseConfig = {
-  apiKey: "AIzaSyDLGr5muEwrOAn9je3fDqVQbRatWmnmJFo",
-  authDomain: "rcm-ai-assistance-app.firebaseapp.com",
-  projectId: "rcm-ai-assistance-app",
-  storageBucket: "rcm-ai-assistance-app.firebasestorage.app",
-  messagingSenderId: "944167924646",
-  appId: "1:944167924646:web:a13b7916e7e62c26eb1567",
-  measurementId: "G-33RYFBM4V0"
+  apiKey: "AIzaSyC9SKf-0yr2ROl5rN0xOGY8lfn_HBBZZ9o",
+  authDomain: "a-b-teamdekho.firebaseapp.com",
+  projectId: "a-b-teamdekho",
+  storageBucket: "a-b-teamdekho.firebasestorage.app",
+  messagingSenderId: "952427097308",
+  appId: "1:952427097308:web:ef02981317ffef0b179819",
+  measurementId: "G-5JS6KXEM0S"
 };
 
 firebase.initializeApp(firebaseConfig);
