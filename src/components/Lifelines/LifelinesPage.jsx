@@ -941,7 +941,7 @@ export default function LifelinesPage() {
         const justFinished = wasRunning && !isRunning;
         wasRunning = isRunning;
 
-        if ((isRunning && tickCount > 1 && tickCount % 3 === 0) || justFinished) {
+        if ((isRunning && tickCount > 1 && tickCount % 5 === 0) || justFinished) {
           const ovJson = await fetchLifelinesJson(
             `/lifelines/overview/${encodeURIComponent(activeBuyerId)}?monthKey=${encodeURIComponent(toCleanMonthKey(monthKey))}`
           );
@@ -957,7 +957,7 @@ export default function LifelinesPage() {
               setTreeRefreshToken((t) => t + 1);
             }
           }
-          loadPurchasers(activeBuyerId, monthKey, sessionRef.current, { force: true }).catch(() => {});
+          loadPurchasers(activeBuyerId, monthKey, sessionRef.current, { force: justFinished }).catch(() => {});
         }
 
         if (justFinished) {

@@ -2079,7 +2079,7 @@ export default function ReportsTab({
       <p role="status" style={{ margin: '8px 0', fontSize: 12, opacity: 0.75 }}>
         {hasSearch
           ? `${formatNumber(viewRows.length)} matches`
-          : `Showing ${formatNumber(viewRows.length)} of ${formatNumber(serverTotalCount)} · Option A Team`}
+          : `Showing ${formatNumber(viewRows.length)} of ${formatNumber(serverTotalCount)} · ${legFilter === 'all' ? 'All Legs' : `Leg ${String(legFilter).toUpperCase()} Team`}`}
       </p>
 
       <div className="rp-list" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
