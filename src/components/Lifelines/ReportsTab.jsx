@@ -1,38 +1,14 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, memo, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
-import {
-  Search,
-  Sparkles,
-  Repeat,
-  UserX,
-  UserCheck,
-  UserPlus,
-  ShieldAlert,
-  WifiOff,
-  Bell,
-  BellOff,
-  X,
-  Calendar,
-  ChevronLeft,
-  ChevronRight,
-  ChevronDown,
-  Check,
-  CheckCheck,
-  Trash2,
-  ArrowLeft,
-  TrendingUp,
-  Crown,
-  Trophy,
-  RefreshCw,
-  GitBranch
-} from 'lucide-react';
+import { Search, Sparkles, Repeat, UserX, UserCheck, UserPlus, ShieldAlert, WifiOff, Bell, BellOff, X, Calendar, ChevronLeft, ChevronRight, ChevronDown, Check, CheckCheck, Trash2, ArrowLeft, TrendingUp, Crown, Trophy, RefreshCw, GitBranch, Phone, ArrowUp, MessageCircle, Copy } from 'lucide-react';
 import './ReportsTab.css';
-
-/* ------------------------------------------------------------------ */
+/* rcm-patch-v5 */
+/* rcm-patch-v4 */
+/* rcm-patch-v3 *//* ------------------------------------------------------------------ */
 /* Constants & pure helpers                                            */
 /* ------------------------------------------------------------------ */
 
-const BATCH_SIZE = 50;
+const BATCH_SIZE = 120;
 const CRAWL_POLL_MS = 25000;
 const ALERTS_POLL_MS = 30000;
 const SCREEN_MODES = ['active', 'inactive', 'terminated'];
@@ -42,7 +18,7 @@ const NOTIF_PAGE = 40;
 const TAG_PRIORITY = { JOINING: 0, REACTIVATED: 1, NEW: 2, REPEAT: 3, UPDATED: 4 };
 
 const isServerQueryText = (q) =>
-  /(pv|terminated|inactive|greater|less|above|below|>|<|leg\s+[a-z])/i.test(q);
+  /(\bpv\b|\bterminated\b|\binactive\b|\bgreater\b|\bless\b|\babove\b|\bbelow\b|>|<|\bleg\s+[a-z]\b)/i.test(q);
 
 const toNum = (v) => {
   const n = Number(v);
@@ -294,8 +270,8 @@ const normalizeServerAlert = (raw) => {
 /* Network, cache & scroll helpers                                     */
 /* ------------------------------------------------------------------ */
 
-const CACHE_TTL_MS = 300000;
-const CACHE_MAX = 12;
+const CACHE_TTL_MS = 20000;
+const CACHE_MAX = 4;
 const SNAP_PREFIX = 'rcm_rp_snap_';
 const SNAP_MAX_CHARS = 600000;
 const SNAP_MAX_KEYS = 8;
@@ -380,7 +356,7 @@ const viewportOf = (el) => {
 /* Virtualized list                                                    */
 /* ------------------------------------------------------------------ */
 
-function VirtualRows({ items, renderItem }) {
+function VirtualRows({ items, renderItem, onNearEnd }) {
   const boxRef = useRef(null);
   const heightsRef = useRef(new Map());
   const anchorRef = useRef(null);
@@ -422,8 +398,8 @@ function VirtualRows({ items, renderItem }) {
       offset > 0 && items[first]
         ? { key: items[first].row.buyer_id, index: first, top: offsets[first], items }
         : null;
-    const start = Math.max(0, first - 8);
-    const end = Math.min(items.length, indexAt(offset + height) + 9);
+    const start = Math.max(0, first - 12);
+    const end = Math.min(items.length, indexAt(offset + height) + 13);
     setRange((p) => (p.start === start && p.end === end ? p : { start, end }));
   }, [items, offsets]);
 
@@ -457,6 +433,10 @@ function VirtualRows({ items, renderItem }) {
     };
   }, [update]);
 
+  useEffect(() => {
+    if (range.end >= items.length - 45) onNearEnd?.();
+  }, [range.end, items.length, onNearEnd]);
+
   const start = Math.min(range.start, Math.max(0, items.length - 1));
   const end = Math.min(range.end, items.length);
 
@@ -465,6 +445,7 @@ function VirtualRows({ items, renderItem }) {
     if (!el) return;
     const gap = parseFloat(window.getComputedStyle(el).rowGap) || 0;
     let changed = false;
+    if (heightsRef.current.size > 5000) heightsRef.current.clear();
     Array.from(el.children).forEach((child, k) => {
       const item = items[start + k];
       const h = child.offsetHeight + gap;
@@ -1033,6 +1014,7 @@ function ReportRow({
   showFlag,
   isTop10,
   onOpen,
+  onPhone,
   formatNumber,
   formatCompactIndian
 }) {
@@ -1130,6 +1112,11 @@ function ReportRow({
         </div>
       </div>
 
+      <button type="button" className="rx-phone" aria-label={`Contact ${row.name || row.buyer_id}`}
+        onClick={(e) => { e.stopPropagation(); onPhone(item); }} onKeyDown={(e) => e.stopPropagation()}>
+        <Phone size={17} />
+      </button>
+
       {active ? (
         <div className="rp-main" title={`${formatNumber(pv)} PV • ₹ ${formatNumber(amt)}`}>
           <div className="pv">
@@ -1157,6 +1144,180 @@ const Row = memo(ReportRow, (a, b) =>
 /* Main component                                                      */
 /* ------------------------------------------------------------------ */
 
+
+/* === EMBEDDED REPORTS EXTRAS === */
+const __rxCache = new Map();
+const __rxQueue = [];
+let __rxRunning = 0;
+const __rxPump = () => {
+  while (__rxRunning < 4 && __rxQueue.length) {
+    __rxRunning += 1;
+    __rxQueue.shift()().finally(() => { __rxRunning -= 1; __rxPump(); });
+  }
+};
+
+function useMember(row, api, enabled) {
+  const { buyerId, monthKey, apiRoot, headers, onSessionExpired } = api || {};
+  const key = `${buyerId}|${row.buyer_id}|${monthKey}`;
+  const [state, setState] = useState({ key: '', data: null, error: false });
+  useEffect(() => {
+    const hit = __rxCache.get(key);
+    if (!enabled || !api || (hit && Date.now() - hit.at < 60000)) return undefined;
+    const ctl = new AbortController();
+    __rxQueue.push(async () => {
+      if (ctl.signal.aborted) return;
+      try {
+        const root = String(apiRoot || '/api').replace(/\/+$/, '');
+        const qs = new URLSearchParams({ rootId: buyerId, monthKey: monthKey || '' });
+        const res = await fetch(`${root}/lifelines/member/${row.buyer_id}?${qs}`, {
+          headers: headers(), credentials: 'include', cache: 'no-store', signal: ctl.signal
+        });
+        if (res.status === 401) onSessionExpired?.();
+        const json = await res.json();
+        if (!res.ok || json.success === false) throw new Error('member');
+        const data = json.data || json.member || json;
+        __rxCache.set(key, { data, at: Date.now() });
+        if (__rxCache.size > 200) __rxCache.delete(__rxCache.keys().next().value);
+        setState({ key, data, error: false });
+      } catch {
+        if (!ctl.signal.aborted) setState({ key, data: null, error: true });
+      }
+    });
+    __rxPump();
+    return () => ctl.abort();
+  }, [key, enabled, api, apiRoot, buyerId, headers, monthKey, onSessionExpired, row.buyer_id]);
+  const data = __rxCache.get(key)?.data || (state.key === key ? state.data : null);
+  return { m: { ...row, ...data }, loading: enabled && !data && !(state.key === key && state.error), error: state.key === key && state.error };
+}
+
+function MemberDetails({ row, api, auto = true, onOpen, fmt }) {
+  const { m, loading, error } = useMember(row, api, auto);
+  const [copied, setCopied] = useState(false);
+  const phone = String(m.mobile_no || m.mobile || '').replace(/\D/g, '').slice(-10);
+  const valid = phone.length === 10;
+  const person = (n, id) => [n, id && `(${id})`].filter(Boolean).join(' ');
+  const facts = [
+    ['Mobile', valid && phone],
+    ['Address', [m.city, m.district, m.state].filter(Boolean).join(', ')],
+    ['Joined', m.join_date || m.doj],
+    ['Current pin', m.curr_pin],
+    ['Highest pin', m.highest_pin || m.max_pin],
+    ['Group PV', m.total_group_pv != null && fmt(m.total_group_pv)],
+    ['Direct referrals', m.children_count],
+    ['Sponsor', person(m.sponsor_name, m.sponsor_id)],
+    ['Proposer', person(m.proposer_name, m.proposer_id)],
+    ['Display wall', m.is_display_wall && Number(m.is_display_wall) !== 0 && 'Yes']
+  ];
+  const history = [...(m.monthly_pv_history || [])].sort((a, b) => String(b.month_key).localeCompare(String(a.month_key))).slice(0, 7);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(phone);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {}
+  };
+  return (
+    <div className="rx-detail" onClick={(e) => e.stopPropagation()}>
+      <div className="rx-actions">
+        {valid && <a className="call" href={`tel:+91${phone}`}><Phone size={15} />Call {phone}</a>}
+        {valid && <a className="wa" href={`https://wa.me/91${phone}`} target="_blank" rel="noreferrer"><MessageCircle size={15} />WhatsApp</a>}
+        {valid && <button type="button" onClick={copy}>{copied ? <Check size={15} /> : <Copy size={15} />}{copied ? 'Copied' : 'Copy number'}</button>}
+        {onOpen && <button type="button" onClick={() => onOpen(m)}>View full profile & legs tree</button>}
+      </div>
+      {loading && <div className="rx-skel" aria-label="Loading details" />}
+      {error && <p>Could not load full details. Close and reopen to retry.</p>}
+      <dl>{facts.filter(([, v]) => v || v === 0).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+      {history.length > 0 && (
+        <dl className="rx-hist">
+          {history.map((h) => (
+            <div key={h.month_key}>
+              <dt>{new Date(String(h.month_key).slice(0, 4), Number(String(h.month_key).slice(4, 6)) - 1).toLocaleDateString('en-IN', { month: 'short', year: '2-digit' })}</dt>
+              <dd>{fmt(h.self_pv)}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </div>
+  );
+}
+
+function ContactSheet({ item, onClose, ...rest }) {
+  useEffect(() => {
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const key = (e) => e.key === 'Escape' && onClose();
+    document.addEventListener('keydown', key);
+    return () => { document.body.style.overflow = prev; document.removeEventListener('keydown', key); };
+  }, [onClose]);
+  const { row, pv, amt } = item;
+  return createPortal(
+    <div className="rp-portal rp-sheet-backdrop rx-backdrop" onClick={onClose}>
+      <div className="rp-sheet rx-sheet" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+        <div className="rp-sheet-head">
+          <div>
+            <h4>{row.name || `Associate #${row.buyer_id}`}</h4>
+            <p>ID {row.buyer_id}</p>
+            <strong className="rx-num">{rest.fmt(pv)} PV · ₹{rest.fmt(amt)}</strong>
+          </div>
+          <button type="button" className="rp-icon-btn" onClick={onClose} aria-label="Close"><X size={16} /></button>
+        </div>
+        <div className="rp-sheet-body">
+          <MemberDetails row={row} {...rest} onOpen={(m) => { onClose(); rest.onOpen?.(m); }} />
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+const __rxSteps = [100, 300, 500, 1000, 1500, 2500, 5000, 10000];
+
+function PvBar({ value, onChange, count }) {
+  const [text, setText] = useState('');
+  const [slab, setSlab] = useState(false);
+  const apply = (min, isSlab = slab) =>
+    onChange({ min, max: isSlab && min ? __rxSteps.find((s) => s > min) || 0 : 0, asc: isSlab });
+  useEffect(() => {
+    if (!text) return undefined;
+    const t = setTimeout(() => apply(Number(text)), 350);
+    return () => clearTimeout(t);
+  }, [text, slab]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pick = (n) => { setText(''); apply(n); };
+  return (
+    <div className="rx-pv">
+      <div className="rx-chips">
+        {[0, ...__rxSteps].map((n) => (
+          <button type="button" key={n} aria-pressed={value.min === n} onClick={() => pick(n)}>{n ? `${n.toLocaleString('en-IN')}+` : 'All'}</button>
+        ))}
+      </div>
+      <div className="rx-row">
+        <input inputMode="numeric" value={text} placeholder="Filter by PV, e.g. 2500" aria-label="Filter by PV" onChange={(e) => { const v = e.target.value.replace(/\D/g, ''); setText(v); if (!v) apply(0); }} />
+        <button type="button" aria-pressed={slab} onClick={() => { setSlab(!slab); apply(value.min, !slab); }}>Slab</button>
+        {value.min > 0 && <button type="button" onClick={() => onChange({ ...value, asc: !value.asc })}>{value.asc ? 'Low → High' : 'High → Low'}</button>}
+      </div>
+      {value.min > 0 && (
+        <p role="status">{count.toLocaleString('en-IN')} buyers with {value.max ? `${value.min}–${value.max}` : `${value.min}+`} PV <button type="button" onClick={() => pick(0)}>Reset</button></p>
+      )}
+    </div>
+  );
+}
+
+function ToTop({ rootRef }) {
+  const [target, setTarget] = useState(null);
+  useEffect(() => {
+    const onScroll = (e) => {
+      const el = e.target === document ? document.scrollingElement : e.target;
+      if (el.contains?.(rootRef.current)) setTarget(el.scrollTop > 600 ? el : null);
+    };
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    return () => document.removeEventListener('scroll', onScroll, { capture: true });
+  }, [rootRef]);
+  return target && createPortal(
+    <button type="button" className="rx-top" onClick={() => target.scrollTo({ top: 0, behavior: 'smooth' })}><ArrowUp size={15} />Top</button>,
+    document.body
+  );
+}
+
 export default function ReportsTab({
   buyerId,
   monthKey,
@@ -1180,6 +1341,11 @@ export default function ReportsTab({
   onSessionExpired
 }) {
   const [rows, setRows] = useState([]);
+  const [pvF, setPvF] = useState({ min: 0, max: 0, asc: false });
+  const [contact, setContact] = useState(null);
+  const closeContact = useCallback(() => setContact(null), []);
+  const buyerRef = useRef(buyerId);
+  buyerRef.current = buyerId;
   const [searchMatches, setSearchMatches] = useState(null);
   const [searchingTree, setSearchingTree] = useState(false);
   const [totalServerCount, setTotalServerCount] = useState(0);
@@ -1318,7 +1484,7 @@ export default function ReportsTab({
         credentials: 'include',
         cache: 'no-store'
       });
-      if (!res.ok) return;
+      if (!res.ok || buyerRef.current !== buyerId) return;
       const json = await res.json().catch(() => null);
       if (json?.success && Array.isArray(json.data)) {
         const normalized = json.data.map(normalizeServerAlert).filter(Boolean);
@@ -1451,6 +1617,7 @@ export default function ReportsTab({
       return undefined;
     }
 
+    setSearchMatches(null);
     if (searchAbortRef.current) searchAbortRef.current.abort();
     const controller = new AbortController();
     searchAbortRef.current = controller;
@@ -1492,8 +1659,9 @@ export default function ReportsTab({
   const effectiveServerQuery = useMemo(() => {
     if (screenMode === 'terminated') return 'terminated';
     if (screenMode === 'inactive') return 'inactive';
+    if (pvF.min) return `pv >= ${pvF.min}${pvF.max ? ` and pv <= ${pvF.max}` : ''}`;
     return serverQuery || 'all';
-  }, [screenMode, serverQuery]);
+  }, [screenMode, serverQuery, pvF.min, pvF.max]);
 
   const cacheBucketKey = useMemo(() => {
     const leg = legFilter && legFilter !== 'all' ? String(legFilter).trim().toUpperCase() : 'ALL';
@@ -1595,7 +1763,9 @@ export default function ReportsTab({
         let nextRows;
         if (keepDeep) {
           const freshById = new Map(json.data.map((r) => [String(r.buyer_id), r]));
-          nextRows = prev.map((r) => freshById.get(String(r.buyer_id)) || r);
+          const seen = new Set(prev.map((r) => String(r.buyer_id)));
+          nextRows = prev.map((r) => freshById.get(String(r.buyer_id)) || r)
+            .concat(json.data.filter((r) => !seen.has(String(r.buyer_id))));
         } else {
           const merged = new Map((append ? prev : []).map((r) => [String(r.buyer_id), r]));
           json.data.forEach((r) => merged.set(String(r.buyer_id), r));
@@ -1606,7 +1776,7 @@ export default function ReportsTab({
 
         let hasMore =
           json.data.length > 0 &&
-          (typeof json.hasMore === 'boolean' ? json.hasMore : json.data.length >= BATCH_SIZE);
+          (typeof json.hasMore === 'boolean' ? json.hasMore : (Boolean(json.nextCursor) || json.data.length >= BATCH_SIZE));
         let nextPage = pageNum + 1;
         let nextCursor = typeof json.nextCursor === 'string' ? json.nextCursor : '';
         if (keepDeep && old) {
@@ -1723,7 +1893,7 @@ export default function ReportsTab({
     setLoading(!hit);
 
     /* Always fetch fresh server data when restored from localStorage; skip only on very fresh in-memory hit */
-    const fresh = fromMemory && hit && Date.now() - Number(cached.at || 0) < 15000;
+    const fresh = fromMemory && hit && Date.now() - Number(cached.at || 0) < 4000;
     const timer = fresh ? null : setTimeout(() => loadMatrixRef.current?.({ silent: hit }), 120);
     return () => {
       clearTimeout(timer);
@@ -1733,12 +1903,12 @@ export default function ReportsTab({
   }, [cacheBucketKey, putRows]);
 
   useLayoutEffect(() => {
-    const key = `${buyerId}|${monthKey}|${screenMode}|${legFilter}|${searchInput.trim()}`;
+    const key = `${buyerId}|${monthKey}|${screenMode}|${legFilter}|${searchInput.trim()}|${pvF.min}|${pvF.max}|${pvF.asc}`;
     if (resetKeyRef.current !== null && resetKeyRef.current !== key && rootRef.current) {
       findScroller(rootRef.current).scrollTop = 0;
     }
     resetKeyRef.current = key;
-  }, [buyerId, monthKey, screenMode, legFilter, searchInput]);
+  }, [buyerId, monthKey, screenMode, legFilter, searchInput, pvF]);
 
   const lastCrawlPollRef = useRef(0);
 
@@ -1902,12 +2072,15 @@ export default function ReportsTab({
     const localSearch = q && !isServerQueryText(q) && !Array.isArray(searchMatches);
 
     const list = decorated.filter((d) => {
+      if (!Array.isArray(searchMatches)) {
       if (screenMode === 'terminated') {
         if (!d.term) return false;
       } else {
         if (d.term) return false;
         const hasPurchase = d.pv > 0 || d.amt > 0;
         if (screenMode === 'active' ? !hasPurchase : hasPurchase) return false;
+      }
+      if (screenMode === 'active' && pvF.min && (d.pv < pvF.min || (pvF.max && d.pv > pvF.max))) return false;
       }
       if (legFilter !== 'all' && !matchesLeg(d.row, legFilter)) return false;
       if (localSearch) {
@@ -1921,12 +2094,12 @@ export default function ReportsTab({
 
     return list.sort((a, b) => {
       if (screenMode === 'active') {
-        if (b.pv !== a.pv) return b.pv - a.pv;
+        if (b.pv !== a.pv) return pvF.asc && pvF.min ? a.pv - b.pv : b.pv - a.pv;
         return Number(b.isNew) - Number(a.isNew);
       }
       return collator.compare(a.row.name || '', b.row.name || '');
     });
-  }, [decorated, screenMode, legFilter, searchInput, searchMatches]);
+  }, [decorated, screenMode, legFilter, searchInput, searchMatches, pvF]);
 
   const activeLegOption = useMemo(
     () => legOptions.find((o) => o.leg === legFilter) || legOptions[0],
@@ -1935,7 +2108,7 @@ export default function ReportsTab({
 
   const hasSearch = Boolean(searchInput.trim());
   const showFlags = legFilter === 'all';
-  const showTop10Showcase = !hasSearch && screenMode === 'active' && viewRows.length > 0 && viewRows[0].pv > 0;
+  const showTop10Showcase = !hasSearch && !pvF.min && screenMode === 'active' && viewRows.length > 0 && viewRows[0].pv > 0;
   const top10Count = useMemo(
     () => (showTop10Showcase ? viewRows.slice(0, 10).filter((d) => d.pv > 0).length : 0),
     [showTop10Showcase, viewRows]
@@ -1943,7 +2116,13 @@ export default function ReportsTab({
 
   const loadedCount = rows.length;
   const serverTotalCount =
-    totalServerCount > 0 ? totalServerCount : activeLegOption?.count || 0;
+    screenMode === 'active' && pvF.min
+      ? totalServerCount
+      : !hasSearch && !serverQuery && activeLegOption
+      ? activeLegOption.count
+      : totalServerCount > 0
+        ? totalServerCount
+        : activeLegOption?.count || 0;
   const hasMoreFromServer = serverHasMore && !connectionBroken && !hasSearch && rows.length > 0;
 
   const loadNextPage = useCallback(() => {
@@ -1961,25 +2140,31 @@ export default function ReportsTab({
       (entries) => {
         if (entries[0]?.isIntersecting && !loadingMoreRef.current) loadNextPage();
       },
-      { rootMargin: '600px 0px' }
+      { rootMargin: '1800px 0px' }
     );
     obs.observe(node);
     return () => obs.disconnect();
   }, [hasMoreFromServer, connectionBroken, appendError, loadingMore, loadNextPage, viewRows.length]);
 
+  useEffect(() => {
+    if (loading || rows.length !== BATCH_SIZE || !hasMoreFromServer || appendError) return undefined;
+    const t = setTimeout(loadNextPage, 400);
+    return () => clearTimeout(t);
+  }, [loading, rows.length, hasMoreFromServer, appendError, loadNextPage]);
+
   const totals = useMemo(() => {
-    if (hasSearch) {
+    if (hasSearch || (screenMode === 'active' && pvF.min)) {
       let pv = 0;
       let amt = 0;
       for (const d of viewRows) {
         pv += d.pv;
         amt += d.amt;
       }
-      return { pv, amt, buyers: viewRows.length };
+      return { pv, amt, buyers: hasSearch ? viewRows.length : totalServerCount };
     }
     if (activeLegOption) return { pv: activeLegOption.pv, amt: activeLegOption.amt, buyers: activeLegOption.count };
     return { pv: 0, amt: 0, buyers: viewRows.length };
-  }, [viewRows, hasSearch, activeLegOption]);
+  }, [viewRows, hasSearch, activeLegOption, pvF.min, screenMode, totalServerCount]);
 
   /* ---------------- touch swipe between tabs ---------------- */
 
@@ -2115,9 +2300,11 @@ export default function ReportsTab({
         )}
       </div>
 
+      {screenMode === 'active' && !hasSearch && <PvBar value={pvF} onChange={setPvF} count={totalServerCount} />}
+
       <div className="rp-sum">
         <div className="rp-sc hero" title={`${formatNumber(totals.pv)} PV`}>
-          <span className="k">Total PV · {formatMonthKeyLabel(monthKey)}</span>
+          <span className="k">{pvF.min && screenMode === 'active' ? 'PV in loaded rows' : 'Total PV'} · {formatMonthKeyLabel(monthKey)}</span>
           <span className="v">{formatCompactIndian(totals.pv, { compactFrom: 1e7 })}</span>
         </div>
         <div className="rp-sc">
@@ -2175,7 +2362,16 @@ export default function ReportsTab({
               </div>
             )}
 
-            <VirtualRows
+            {Array.isArray(searchMatches) ? viewRows.map((item, i) => (
+              <div key={item.row.buyer_id}>
+                <Row item={item} rank={i + 1} screenMode={item.term ? 'terminated' : item.pv > 0 || item.amt > 0 ? 'active' : 'inactive'}
+                  showFlag isTop10={false} onOpen={onOpenMember} onPhone={setContact}
+                  formatNumber={formatNumber} formatCompactIndian={formatCompactIndian} />
+                <MemberDetails row={item.row} api={{ buyerId, monthKey, apiRoot, headers: buildAuthHeaders, onSessionExpired }}
+                  auto={i < 8} onOpen={onOpenMember} fmt={formatNumber} />
+              </div>
+            )) : <VirtualRows
+              onNearEnd={hasMoreFromServer && !appendError ? loadNextPage : undefined}
               items={viewRows}
               renderItem={(item, i) => (
                 <>
@@ -2194,12 +2390,13 @@ export default function ReportsTab({
                     showFlag={showFlags}
                     isTop10={showTop10Showcase && i < 10 && item.pv > 0}
                     onOpen={onOpenMember}
+                    onPhone={setContact}
                     formatNumber={formatNumber}
                     formatCompactIndian={formatCompactIndian}
                   />
                 </>
               )}
-            />
+            />}
 
             {hasMoreFromServer && (
               <div ref={sentinelRef} className="rp-more" aria-live="polite">
@@ -2236,6 +2433,12 @@ export default function ReportsTab({
           </div>
         )}
       </div>
+
+      <ToTop rootRef={rootRef} />
+      {contact && (
+        <ContactSheet item={contact} onClose={closeContact} fmt={formatNumber} onOpen={onOpenMember}
+          api={{ buyerId, monthKey, apiRoot, headers: buildAuthHeaders, onSessionExpired }} />
+      )}
 
       <MonthSheet
         open={monthOpen}

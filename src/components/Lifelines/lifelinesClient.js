@@ -1,3 +1,4 @@
+/* rcm-patch-v3 */
 import axios from 'axios';
 
 const TOKEN_KEY = 'rcm_lifelines_token';
@@ -190,7 +191,7 @@ function get(
     api
       .get(path, { params, signal, timeout, __noRetry: noRetry })
       .then((r) => {
-        const storeTtl = baseTtl > 0 ? baseTtl : DEFAULT_CACHE_TTL_MS;
+        const storeTtl = ttl;
         if (!signal && storeTtl > 0) {
           readCache.set(key, { data: r.data, expiresAt: Date.now() + storeTtl });
         }

@@ -1,3 +1,5 @@
+/* rcm-step3b-member-popup */
+/* rcm-patch-v3 */
 import React, { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react';
 import {
   ShieldCheck, Activity, TreePine, Sparkles, RefreshCw, Phone,
@@ -613,8 +615,26 @@ export default function LifelinesPage() {
             const prevSelfAmt = Number(prev?.self_repurchase_amt ?? prev?.totals?.selfRepurchaseAmt ?? prev?.repurchase_amt ?? 0);
             const nextSelfAmt = Number(json.data.self_repurchase_amt ?? json.data.totals?.selfRepurchaseAmt ?? json.data.repurchase_amt ?? 0);
             if (!isPast && prev && prevPv > 0) {
-              if ((isWarming && prevTeam > 0) || nextPv <= 0 || (prevLegs > 0 && nextLegs === 0)) {
+              if (nextPv <= 0 || (prevLegs > 0 && nextLegs === 0)) {
                 return { ...prev, crawl: json.data.crawl || prev.crawl };
+              }
+              if (isWarming && prevTeam > 0) {
+                const freshActive = Number(json.data.active_purchasers ?? json.data.totals?.activePurchasers ?? 0);
+                const hasFreshWarm = freshActive > 0 && nextLegs > 0;
+                return hasFreshWarm
+                  ? {
+                      ...prev,
+                      total_pv: Math.max(prevPv, nextPv),
+                      active_purchasers: freshActive,
+                      inactive_members: json.data.inactive_members ?? prev.inactive_members,
+                      terminated_members: json.data.terminated_members ?? prev.terminated_members,
+                      legs: json.data.legs || prev.legs,
+                      directLegs: json.data.directLegs || prev.directLegs,
+                      active_purchasers_by_leg: json.data.active_purchasers_by_leg || prev.active_purchasers_by_leg,
+                      totals: { ...(prev.totals || {}), ...(json.data.totals || {}) },
+                      crawl: json.data.crawl || prev.crawl
+                    }
+                  : { ...prev, crawl: json.data.crawl || prev.crawl };
               }
               if ((prevSelf > 0 && nextSelf <= 0) || (prevSelfAmt > 0 && nextSelfAmt <= 0)) {
                 const keptSelf = nextSelf > 0 ? nextSelf : prevSelf;
@@ -1295,8 +1315,9 @@ export default function LifelinesPage() {
     if (!selectedMember) return [];
     const sponsorVal = formatPersonLabel(selectedMember.sponsor_name, selectedMember.sponsor_id);
     const proposerVal = formatPersonLabel(selectedMember.proposer_name, selectedMember.proposer_id);
-    const joinVal = formatJoinDate(selectedMember.join_date);
-    const locationVal = [selectedMember.district, selectedMember.state].filter(Boolean).join(', ');
+    const joinVal = formatJoinDate(selectedMember.join_date || selectedMember.doj);
+    const locationVal = [selectedMember.city, selectedMember.district, selectedMember.state].filter(Boolean).join(', ');
+    const mobileVal = selectedMember.mobile_no || selectedMember.mobile || '';
     const maxPinVal = selectedMember.max_pin || (selectedMember.highest_pin && selectedMember.highest_pin !== 'ASSOCIATE BUYER' ? selectedMember.highest_pin : '');
     const grpPvVal = selectedMember.total_group_pv ?? selectedMember.total_pv ?? 0;
 
@@ -1310,8 +1331,9 @@ export default function LifelinesPage() {
     if (proposerVal) cards.push({ k: 'Proposer', v: proposerVal, full: true });
     if (selectedMember.curr_pin) cards.push({ k: 'Current Pin', v: selectedMember.curr_pin });
     if (maxPinVal) cards.push({ k: 'Highest Pin', v: maxPinVal });
+    if (mobileVal) cards.push({ k: 'Mobile', v: mobileVal });
     if (joinVal) cards.push({ k: 'Join Date', v: joinVal });
-    if (locationVal) cards.push({ k: 'District / State', v: locationVal });
+    if (locationVal) cards.push({ k: 'City / District / State', v: locationVal, full: true });
     return cards;
   }, [selectedMember]);
 
@@ -1569,8 +1591,29 @@ export default function LifelinesPage() {
                 <span className={`ll-chip ${isTerminatedItem(selectedMember) ? 'r' : 'g'}`}>
                   {isTerminatedItem(selectedMember) ? 'Terminated' : `KYC ${formatKyc(selectedMember.kyc_status)}`}
                 </span>
+                {selectedMember.is_display_wall && <span className="ll-chip gold">Display Wall</span>}
                 {isViewingPastMonth && <span className="ll-chip gold">{formatMonthKeyLabel(monthKey)}</span>}
               </div>
+              {(selectedMember.mobile_no || selectedMember.mobile) && (
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginTop: 10 }}>
+                  <a
+                    href={`tel:${selectedMember.mobile_no || selectedMember.mobile}`}
+                    className="ll-btn"
+                    style={{ padding: '6px 12px', fontSize: 12, textDecoration: 'none' }}
+                  >
+                    Call {selectedMember.mobile_no || selectedMember.mobile}
+                  </a>
+                  <a
+                    href={`https://wa.me/91${String(selectedMember.mobile_no || selectedMember.mobile).replace(/\D/g, '').slice(-10)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="ll-btn"
+                    style={{ padding: '6px 12px', fontSize: 12, textDecoration: 'none', background: '#16A34A', color: '#fff', borderColor: '#16A34A' }}
+                  >
+                    WhatsApp
+                  </a>
+                </div>
+              )}
             </div>
 
             <div className="ll-grid2" style={{ marginBottom: 12 }}>
@@ -1581,6 +1624,20 @@ export default function LifelinesPage() {
                 </div>
               ))}
             </div>
+
+            {Array.isArray(selectedMember.monthly_pv_history) && selectedMember.monthly_pv_history.length > 0 && (
+              <div className="ll-jbox" style={{ marginBottom: 12 }}>
+                <div style={{ fontSize: 13, fontWeight: 800, marginBottom: 8 }}>Monthly Self PV History</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(96px, 1fr))', gap: 8 }}>
+                  {selectedMember.monthly_pv_history.map((mh) => (
+                    <div key={mh.month_key} className="ll-kv" style={{ padding: '8px 10px' }}>
+                      <div className="k">{formatMonthKeyLabel(mh.month_key)}</div>
+                      <div className="v" style={{ fontSize: 13 }}>{formatNumber(mh.self_pv)} PV</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {memberLegsBreakdown.length > 0 && (
               <div className="ll-jbox" style={{ marginBottom: 12 }}>

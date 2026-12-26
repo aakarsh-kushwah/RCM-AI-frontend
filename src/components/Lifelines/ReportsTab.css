@@ -1387,3 +1387,114 @@
   .rp-meta .dist { max-width: 90px; }
   .rp-live-btn span { display: none; }
 }
+
+/* ===== Member popup ===== */
+.rp-portal .rp-sheet:has(.rx-detail){max-height:90dvh;overflow:hidden;border-radius:28px 28px 0 0;background:#f7f6f2}
+
+/* Upar ka dark header: naam, ID, PV */
+.rp-portal .rp-sheet:has(.rx-detail) .rp-sheet-head{background:linear-gradient(145deg,#15120e,#34291a);padding:22px 20px}
+.rp-portal .rp-sheet:has(.rx-detail) .rp-sheet-head h4{color:#fff;font-size:22px;line-height:1.3}
+.rp-portal .rp-sheet:has(.rx-detail) .rp-sheet-head p{color:#b9ae94;font-size:13px}
+.rp-portal .rp-sheet:has(.rx-detail) .rx-num{display:block;margin-top:12px;color:#e9d49a;font-size:24px}
+.rp-portal .rp-sheet:has(.rx-detail) .rp-icon-btn{background:#ffffff1a;border:0;border-radius:50%;color:#fff}
+.rp-portal .rp-sheet:has(.rx-detail) .rp-sheet-body{min-height:0;padding:14px 16px 24px}
+.rp-portal .rx-detail{padding:0}
+
+/* Call, WhatsApp, Copy, Profile buttons */
+.rp-portal .rx-detail .rx-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.rp-portal .rx-detail .rx-actions>*{justify-content:center;min-height:48px;border-radius:14px;font-size:14px;font-weight:700}
+.rp-portal .rx-detail .rx-actions .call{grid-column:1/-1;min-height:56px;background:#0f7b4f;border-color:#0f7b4f;color:#fff;font-size:16px}
+.rp-portal .rx-detail .rx-actions>:last-child{grid-column:1/-1;background:#15120e;border-color:#15120e;color:#e9d49a}
+
+/* Details: left mein label, right mein value */
+.rp-portal .rx-detail dl{display:block;margin:14px 0 0;background:#fff;border:1px solid #e8e2d2;border-radius:18px;overflow:hidden}
+.rp-portal .rx-detail dl>div{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:13px 16px;border:0;border-bottom:1px solid #f0ebdd;border-radius:0;background:none}
+.rp-portal .rx-detail dl>div:last-child{border-bottom:0}
+.rp-portal .rx-detail dt{font-size:13px;flex:none}
+.rp-portal .rx-detail dd{margin:0;font-size:14px;text-align:right}
+
+/* Monthly PV history */
+.rp-portal .rx-detail dl.rx-hist{display:grid;grid-template-columns:repeat(auto-fill,minmax(90px,1fr));gap:8px;padding:14px}
+.rp-portal .rx-detail dl.rx-hist::before{content:"Monthly self PV";grid-column:1/-1;font-size:14px;font-weight:800}
+.rp-portal .rx-detail dl.rx-hist>div{display:block;text-align:center;padding:10px 4px;border:0;border-radius:12px;background:#f7f3e8}
+.rp-portal .rx-detail dl.rx-hist dd{text-align:center;font-size:16px;margin-top:3px}
+
+@media(min-width:640px){.rp-portal .rp-sheet:has(.rx-detail){border-radius:28px}}
+
+/* === MERGED REPORTS EXTRAS CSS START === */
+.rx-phone{flex:none;width:42px;height:42px;display:grid;place-items:center;border-radius:50%;border:1px solid rgba(233,212,154,.45);background:rgba(233,212,154,.14);color:#e9d49a;cursor:pointer}
+.rp-main,.rx-num,.rx-detail dd{font-variant-numeric:tabular-nums}
+.rx-detail{padding:10px 0;color:#141a33}
+.rx-actions{display:flex;flex-wrap:wrap;gap:8px}
+.rx-actions>*,.rx-pv button,.rx-top{min-height:40px;display:inline-flex;align-items:center;gap:6px;padding:0 14px;border-radius:999px;border:1px solid #e8e2d2;background:#fff;color:#15120e;font:700 12.5px inherit;font-family:inherit;text-decoration:none;cursor:pointer;white-space:nowrap}
+.rx-actions .call{background:#15120e;color:#e9d49a}
+.rx-actions .wa{background:#128c4a;border-color:#128c4a;color:#fff}
+.rx-detail dl{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0 0}
+.rx-detail dl>div{min-width:0;padding:8px 10px;border:1px solid #e8e2d2;border-radius:10px;background:#fff}
+.rx-detail dt{font-size:11px;color:#6b7080}
+.rx-detail dd{margin:2px 0 0;font-size:13px;font-weight:700;overflow-wrap:anywhere}
+.rx-detail .rx-hist{grid-template-columns:repeat(auto-fill,minmax(72px,1fr))}
+.rx-skel{height:64px;margin-top:10px;border-radius:10px;background:#eeeae0;animation:rx-pulse 1s infinite alternate}
+@keyframes rx-pulse{to{opacity:.45}}
+.rx-pv{margin-bottom:12px}
+.rx-chips,.rx-row{display:flex;gap:6px;overflow-x:auto;margin-bottom:8px}
+.rx-pv input{flex:1;min-width:0;height:40px;padding:0 12px;border:1px solid #e8e2d2;border-radius:12px;font:inherit;font-size:16px}
+.rx-pv button[aria-pressed="true"]{background:#15120e;color:#e9d49a}
+.rx-pv p{margin:0;font-size:12px}
+.rx-top{position:fixed;right:16px;bottom:calc(20px + env(safe-area-inset-bottom,0px));z-index:1100;box-shadow:0 8px 20px -8px #0008}
+@media(prefers-reduced-motion:reduce){.rx-skel{animation:none}}
+/* Luxury ContactSheet override */
+.rp-portal.rp-sheet-backdrop.rx-backdrop {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 1400 !important;
+  display: grid !important;
+  place-items: center !important;
+  padding: 16px !important;
+  background: rgba(10, 12, 20, 0.72) !important;
+  backdrop-filter: blur(12px) !important;
+  -webkit-backdrop-filter: blur(12px) !important;
+}
+.rp-portal .rp-sheet.rx-sheet {
+  width: min(540px, 100%) !important;
+  max-height: 88vh !important;
+  overflow: auto !important;
+  border-radius: 22px !important;
+  border: 1px solid rgba(233, 212, 154, 0.42) !important;
+  background: linear-gradient(180deg, #171512 0%, #100f0d 100%) !important;
+  color: #f6f1e4 !important;
+  box-shadow: 0 28px 70px -18px rgba(0, 0, 0, 0.82) !important;
+}
+.rp-portal .rx-sheet .rp-sheet-head {
+  position: sticky !important;
+  top: 0 !important;
+  z-index: 2 !important;
+  display: flex !important;
+  justify-content: space-between !important;
+  align-items: flex-start !important;
+  gap: 12px !important;
+  padding: 18px 20px 14px !important;
+  background: rgba(23, 21, 18, 0.96) !important;
+  backdrop-filter: blur(8px) !important;
+  border-bottom: 1px solid rgba(233, 212, 154, 0.2) !important;
+}
+.rp-portal .rx-sheet .rp-sheet-body {
+  padding: 16px 20px 22px !important;
+}
+.rp-portal .rx-sheet .rx-detail {
+  color: #f6f1e4 !important;
+}
+.rp-portal .rx-sheet .rx-detail dl > div {
+  background: rgba(255, 255, 255, 0.06) !important;
+  border-color: rgba(233, 212, 154, 0.22) !important;
+}
+.rp-portal .rx-sheet .rx-detail dt {
+  color: rgba(246, 241, 228, 0.72) !important;
+}
+.rp-portal .rx-sheet .rx-num {
+  display: inline-block !important;
+  margin-top: 6px !important;
+  color: #e9d49a !important;
+  font-weight: 700 !important;
+}
+/* === MERGED REPORTS EXTRAS CSS END === */
