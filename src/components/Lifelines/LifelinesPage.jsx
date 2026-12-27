@@ -1,10 +1,11 @@
 /* rcm-step3b-member-popup */
 /* rcm-patch-v3 */
 import React, { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react';
+import { API_BASE } from './lifelinesClient';
 import {
   ShieldCheck, Activity, TreePine, Sparkles, RefreshCw, Phone,
   MessageCircle, X, Users, Lock, Eye, EyeOff, Crown, Award, Clock,
-  MailCheck, Calendar
+  MailCheck, Calendar, Copy, Check, TrendingUp
 } from 'lucide-react';
 import socketService from '../../services/socketService';
 import * as lifelinesApi from '../../services/lifelinesApiClient';
@@ -483,6 +484,15 @@ export default function LifelinesPage() {
 
   const [overview, setOverview] = useState(() => initialOv);
   const [activeTab, setActiveTab] = useState('overview');
+  const [copiedPhone, setCopiedPhone] = useState(false);
+  const [treeHasDepth, setTreeHasDepth] = useState(false);
+  const [reportsHasSub, setReportsHasSub] = useState(false);
+  const tabHistoryRef = useRef([]);
+  const prevTabRef = useRef('overview');
+  const steppingBackTabRef = useRef(false);
+  const treeBackRef = useRef(null);
+  const reportsBackRef = useRef(null);
+  const guardPushedRef = useRef(false);
   const [selectedLeg, setSelectedLeg] = useState('all');
   const [treeRefreshToken, setTreeRefreshToken] = useState(0);
 
@@ -1234,6 +1244,103 @@ export default function LifelinesPage() {
     setSelectedMonth(currentMonthStr);
   }, [currentYearStr, currentMonthStr]);
 
+  useEffect(() => {
+    const prev = prevTabRef.current;
+    if (prev !== activeTab) {
+      if (!steppingBackTabRef.current) {
+        const hist = tabHistoryRef.current;
+        if (hist[hist.length - 1] !== prev) hist.push(prev);
+        if (hist.length > 12) hist.shift();
+      }
+      steppingBackTabRef.current = false;
+      prevTabRef.current = activeTab;
+    }
+  }, [activeTab]);
+
+  const canStepBackRef = useRef(false);
+  const hasInternalBack = Boolean(
+    drawerOpen ||
+    setupPendingInfo ||
+    (showSyncModal && activeBuyerId) ||
+    treeHasDepth ||
+    reportsHasSub ||
+    activeTab !== 'overview' ||
+    tabHistoryRef.current.length > 0
+  );
+  canStepBackRef.current = hasInternalBack;
+
+  const stepBackStateRef = useRef({});
+  stepBackStateRef.current = { drawerOpen, setupPendingInfo, showSyncModal, activeBuyerId, activeTab };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (hasInternalBack && !guardPushedRef.current) {
+      try {
+        window.history.pushState({ ...(window.history.state || {}), __rcmLLGuard: true }, '');
+        guardPushedRef.current = true;
+      } catch {}
+    }
+  }, [hasInternalBack, activeTab, drawerOpen, treeHasDepth, reportsHasSub]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onPopState = () => {
+      const wasGuarded = guardPushedRef.current;
+      guardPushedRef.current = false;
+      const st = stepBackStateRef.current;
+      let handled = false;
+
+      if (st.drawerOpen) {
+        setDrawerOpen(false);
+        handled = true;
+      } else if (st.setupPendingInfo) {
+        setSetupPendingInfo(null);
+        handled = true;
+      } else if (st.showSyncModal && st.activeBuyerId) {
+        setShowSyncModal(false);
+        handled = true;
+      } else if (st.activeTab === 'tree' && treeBackRef.current?.()) {
+        handled = true;
+      } else if (st.activeTab === 'assistant' && reportsBackRef.current?.()) {
+        handled = true;
+      } else if (tabHistoryRef.current.length > 0) {
+        const prevTab = tabHistoryRef.current.pop();
+        steppingBackTabRef.current = true;
+        setActiveTab(prevTab);
+        handled = true;
+      } else if (st.activeTab !== 'overview') {
+        steppingBackTabRef.current = true;
+        setActiveTab('overview');
+        handled = true;
+      }
+
+      if (handled) {
+        setTimeout(() => {
+          if (canStepBackRef.current && !guardPushedRef.current) {
+            try {
+              window.history.pushState({ ...(window.history.state || {}), __rcmLLGuard: true }, '');
+              guardPushedRef.current = true;
+            } catch {}
+          }
+        }, 0);
+      } else if (wasGuarded) {
+        window.history.back();
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const stepBackTab = useCallback(() => {
+    if (tabHistoryRef.current.length > 0) {
+      const prevTab = tabHistoryRef.current.pop();
+      steppingBackTabRef.current = true;
+      setActiveTab(prevTab);
+    } else {
+      setActiveTab('overview');
+    }
+  }, []);
+
   const ovData = overview || {};
   const totalNetworkPv = ovData.total_pv ?? ovData.totals?.totalPv ?? 0;
   const selfPurchasePv = ovData.self_pv ?? ovData.totals?.selfPv ?? 0;
@@ -1247,7 +1354,7 @@ export default function LifelinesPage() {
   const totalTeamCount = ovData.total_team ?? ovData.totals?.totalMembers ?? 0;
   const directLegs = useMemo(() => ovData.directLegs || ovData.legs || [], [ovData.directLegs, ovData.legs]);
   const rootIdentity = ovData.identity || {};
-  const photoUrl = rootIdentity.photo_url || null;
+  const photoUrl = rootIdentity.photo_url || rootIdentity.photoUrl || (activeBuyerId ? `${API_BASE}/lifelines/avatar/${encodeURIComponent(activeBuyerId)}` : null);
   const crawlRunning = Boolean(!isViewingPastMonth && (syncing || ovData.crawl?.running));
   const showLoader = Boolean(activeBuyerId) && (gate || booting);
   const activePct = Math.round((activeCount / Math.max(1, activeCount + inactiveCount + terminatedCount)) * 100);
@@ -1551,6 +1658,8 @@ export default function LifelinesPage() {
             colors={COLORS}
             onOpenMember={openMemberDetails}
             onSessionExpired={handleSessionExpired}
+            stepBackRef={reportsBackRef}
+            onSubStateChange={setReportsHasSub}
           />
         )}
 
@@ -1562,8 +1671,10 @@ export default function LifelinesPage() {
             onMonthChange={handleMonthChange}
             crawlRunning={crawlRunning}
             refreshToken={treeRefreshToken}
-            onClose={() => setActiveTab('overview')}
+            onClose={stepBackTab}
             onProfile={openMemberDetails}
+            stepBackRef={treeBackRef}
+            onDepthChange={setTreeHasDepth}
             Avatar={Avatar}
             MonthYearPicker={MonthYearPicker}
           />
@@ -1573,177 +1684,207 @@ export default function LifelinesPage() {
         )}
       </div>
 
-      {drawerOpen && selectedMember && (
-        <div className="ll-ov" onClick={() => setDrawerOpen(false)}>
-          <div className="ll-dr" onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-              <div style={{ fontSize: 17, fontWeight: 800 }}>Member profile & legs</div>
-              <button type="button" className="ll-btn ic" aria-label="Close" onClick={() => setDrawerOpen(false)}><X size={18} /></button>
-            </div>
+      {drawerOpen && selectedMember && (() => {
+        const m = selectedMember;
+        const num = (v) => Number(v) || 0;
+        const big = (v) => formatCompactIndian(num(v), { compactFrom: 1e7 });
+        const close = () => setDrawerOpen(false);
+        const selfPv = num(m.self_pv);
+        const terminated = isTerminatedItem(m);
+        const club = [
+          [50000, 'Crown Club'], [25000, 'Star Diamond'], [10000, 'Super Diamond'],
+          [5000, 'Diamond Club'], [2500, 'Pre Diamond'], [1500, '1,500+ PV'],
+        ].find(([min]) => selfPv >= min)?.[1];
 
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', marginBottom: 14 }}>
-              <Avatar name={selectedMember.name} id={selectedMember.buyer_id} photoUrl={selectedMember.photo_url}
-                color={isTerminatedItem(selectedMember) ? COLORS.red : Number(selectedMember.self_pv) > 0 ? COLORS.green : COLORS.slate} size={68} fontSize={21} />
-              <div style={{ fontSize: 18, fontWeight: 800, marginTop: 8 }}>{selectedMember.name}</div>
-              <div style={{ fontSize: 12.5, color: COLORS.mu, marginTop: 2 }}>Buyer ID {selectedMember.buyer_id}</div>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'center', marginTop: 8 }}>
-                {selectedMember.leg_type && <span className="ll-chip t">{selectedMember.leg_type}</span>}
-                <span className={`ll-chip ${isTerminatedItem(selectedMember) ? 'r' : 'g'}`}>
-                  {isTerminatedItem(selectedMember) ? 'Terminated' : `KYC ${formatKyc(selectedMember.kyc_status)}`}
-                </span>
-                {selectedMember.is_display_wall && <span className="ll-chip gold">Display Wall</span>}
-                {isViewingPastMonth && <span className="ll-chip gold">{formatMonthKeyLabel(monthKey)}</span>}
-              </div>
-              {(selectedMember.mobile_no || selectedMember.mobile) && (
-                <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginTop: 10 }}>
-                  <a
-                    href={`tel:${selectedMember.mobile_no || selectedMember.mobile}`}
-                    className="ll-btn"
-                    style={{ padding: '6px 12px', fontSize: 12, textDecoration: 'none' }}
-                  >
-                    Call {selectedMember.mobile_no || selectedMember.mobile}
-                  </a>
-                  <a
-                    href={`https://wa.me/91${String(selectedMember.mobile_no || selectedMember.mobile).replace(/\D/g, '').slice(-10)}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="ll-btn"
-                    style={{ padding: '6px 12px', fontSize: 12, textDecoration: 'none', background: '#16A34A', color: '#fff', borderColor: '#16A34A' }}
-                  >
-                    WhatsApp
-                  </a>
+        const phone = String(m.mobile_no || m.mobile || memberPhone || '').replace(/\D/g, '').slice(-10);
+        const hasPhone = phone.length === 10;
+
+        const skip = new Set(['Self PV', 'Total Group PV', 'Self Purchase', 'Direct Referrals']);
+        const details = (memberInfoCards || []).filter((it) => !skip.has(it.k));
+        const history = (Array.isArray(m.monthly_pv_history) ? [...m.monthly_pv_history] : [])
+          .sort((a, b) => String(b.month_key).localeCompare(String(a.month_key)))
+          .slice(0, 7);
+        const activeMonths = history.filter((h) => num(h.self_pv) > 0).length;
+        const historyPv = history.reduce((sum, h) => sum + num(h.self_pv), 0);
+        const legs = memberLegsBreakdown || [];
+        const joinings = displayedJoinings || [];
+
+        const copyPhone = async () => {
+          try {
+            if (navigator.clipboard?.writeText) {
+              await navigator.clipboard.writeText(phone);
+            } else {
+              const el = document.createElement('textarea');
+              el.value = phone;
+              document.body.appendChild(el);
+              el.select();
+              const ok = document.execCommand('copy');
+              el.remove();
+              if (!ok) return;
+            }
+            setCopiedPhone(true);
+            setTimeout(() => setCopiedPhone(false), 1600);
+          } catch {}
+        };
+
+        return (
+          <div className="mp-ov" onClick={close} onKeyDown={(e) => e.key === 'Escape' && close()}>
+            <div className="mp-sheet" role="dialog" aria-modal="true" aria-label={`Member profile: ${m.name || m.buyer_id}`} onClick={(e) => e.stopPropagation()}>
+              <header className="mp-top">
+                <div className="mp-top-text">
+                  <strong>{m.name || 'Member'}</strong>
+                  <span>ID {m.buyer_id}{isViewingPastMonth ? `, viewing ${formatMonthKeyLabel(monthKey)}` : ''}</span>
                 </div>
-              )}
-            </div>
+                <button type="button" className="mp-close" aria-label="Close profile" onClick={close} autoFocus>
+                  <X size={18} />
+                </button>
+              </header>
 
-            <div className="ll-grid2" style={{ marginBottom: 12 }}>
-              {memberInfoCards.map((it) => (
-                <div key={it.k} className={`ll-kv${it.full ? ' full' : ''}`}>
-                  <div className="k">{it.k}</div>
-                  <div className="v">{it.v}</div>
-                </div>
-              ))}
-            </div>
-
-            {Array.isArray(selectedMember.monthly_pv_history) && selectedMember.monthly_pv_history.length > 0 && (
-              <div className="ll-jbox" style={{ marginBottom: 12 }}>
-                <div style={{ fontSize: 13, fontWeight: 800, marginBottom: 8 }}>Monthly Self PV History</div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(96px, 1fr))', gap: 8 }}>
-                  {selectedMember.monthly_pv_history.map((mh) => (
-                    <div key={mh.month_key} className="ll-kv" style={{ padding: '8px 10px' }}>
-                      <div className="k">{formatMonthKeyLabel(mh.month_key)}</div>
-                      <div className="v" style={{ fontSize: 13 }}>{formatNumber(mh.self_pv)} PV</div>
+              {/* key resets scroll when another member is opened */}
+              <div className="mp-body" key={m.buyer_id}>
+                <section className={`mp-hero${terminated ? ' is-term' : ''}`}>
+                  <div className="mp-ident">
+                    <Avatar name={m.name} id={m.buyer_id} photoUrl={m.photo_url}
+                      color={terminated ? COLORS.red : selfPv > 0 ? COLORS.green : COLORS.slate}
+                      size={60} fontSize={20} />
+                    <div className="mp-grow">
+                      <h2 className="mp-name">{m.name || 'Unnamed member'}</h2>
+                      {club && <div className="mp-club"><Crown size={13} />{club}</div>}
                     </div>
-                  ))}
-                </div>
-              </div>
-            )}
+                  </div>
 
-            {memberLegsBreakdown.length > 0 && (
-              <div className="ll-jbox" style={{ marginBottom: 12 }}>
-                <div style={{ fontSize: 13, fontWeight: 800, marginBottom: 8 }}>Legs Performance</div>
-                <div className="ll-blegs">
-                  {memberLegsBreakdown.map((lg, idx) => (
-                    <div key={lg.head_id || lg.leg || idx} className="ll-bleg">
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                        <span style={{ fontSize: 11.5, fontWeight: 800, color: '#0369A1' }}>{lg.leg_type || `Leg ${lg.leg || String.fromCharCode(65 + idx)}`}</span>
-                        <span style={{ fontSize: 11, color: COLORS.mu }}>{formatNumber(lg.members || 0)} members</span>
-                      </div>
-                      <div style={{ fontSize: 14, fontWeight: 800, marginTop: 3 }}>{formatCompactIndian(lg.pv || 0, { compactFrom: 1e7 })} PV</div>
-                      <div style={{ fontSize: 11, color: COLORS.mu, marginTop: 1 }}>
-                        {lg.head_name ? `${lg.head_name} • ` : ''}₹ {formatCompactIndian(lg.repurchase_amt || 0, { compactFrom: 1e7 })}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+                  <div className="mp-tags">
+                    <span className={terminated ? 'bad' : ''}>
+                      <ShieldCheck size={12} />{terminated ? 'Terminated' : `KYC ${formatKyc(m.kyc_status)}`}
+                    </span>
+                    {m.leg_type && <span>{m.leg_type}</span>}
+                    {m.is_display_wall && <span>Display Wall</span>}
+                  </div>
 
-            <div className="ll-jbox" style={{ marginBottom: 14 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <div style={{ fontSize: 13.5, fontWeight: 800 }}>New Joinings & History</div>
-                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                  <select
-                    aria-label="Joining month filter"
-                    className="ll-in"
-                    style={{ height: 30, padding: '0 8px', fontSize: 11.5, width: 'auto' }}
-                    value={historyMonthFilter}
-                    onChange={(e) => setHistoryMonthFilter(e.target.value)}
-                  >
-                    <option value="all">All Months</option>
-                    {memberHistoryMonths.map((mh) => (
-                      <option key={mh.key} value={mh.key}>{mh.label}</option>
-                    ))}
-                  </select>
-                  <span className="ll-chip gold">{formatNumber(displayedJoinings.length)} Shown</span>
-                </div>
-              </div>
+                  <dl className="mp-figures">
+                    <div><dt>Self PV</dt><dd>{formatNumber(selfPv)}</dd></div>
+                    <div><dt>Self purchase</dt><dd>₹{big(m.repurchase_amt)}</dd></div>
+                    <div><dt>Group PV</dt><dd>{big(m.total_group_pv ?? m.total_pv)}</dd></div>
+                    <div><dt>Directs</dt><dd>{formatNumber(num(m.children_count ?? m.direct_referrals))}</dd></div>
+                  </dl>
 
-              <div style={{ display: 'flex', gap: 6, marginTop: 10, flexWrap: 'wrap' }}>
-                {legTabs.map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    className={`ll-fchip${joiningLegTab === tab.id ? ' on' : ''}`}
-                    style={{ padding: '5px 10px', fontSize: 11.5 }}
-                    onClick={() => setJoiningLegTab(tab.id)}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-
-              {displayedJoinings.length > 0 ? (
-                <div className="ll-jlist">
-                  {displayedJoinings.map((j) => {
-                    const sponsorText = formatPersonLabel(j.sponsor_name, j.sponsor_id);
-                    const proposerText = formatPersonLabel(j.proposer_name, j.proposer_id);
-                    const datePrefix = j.join_date_source === 'discovered' ? 'Detected' : 'Joined';
-                    return (
-                      <button
-                        key={j.buyer_id}
-                        type="button"
-                        className="ll-jitem"
-                        onClick={() => openMemberDetails(j)}
-                      >
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: 13, fontWeight: 800, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {j.name}
-                          </div>
-                          <div style={{ fontSize: 11, color: COLORS.mu, marginTop: 2 }}>
-                            ID {j.buyer_id}{j.join_date ? ` • ${datePrefix} ${formatJoinDate(j.join_date)}` : ''}
-                            {j.mobile_no ? ` • ${j.mobile_no}` : ''}
-                          </div>
-                          <div style={{ fontSize: 10.5, color: COLORS.mu, marginTop: 2 }}>
-                            Self: {formatNumber(j.self_pv || 0)} PV • ₹ {formatNumber(j.repurchase_amt || 0)}
-                            {sponsorText ? ` • Sponsor: ${sponsorText}` : ''}
-                            {proposerText ? ` • Proposer: ${proposerText}` : ''}
-                          </div>
-                        </div>
-                        <span className="ll-chip t" style={{ fontSize: 10.5 }}>{j.leg_type || 'New'}</span>
+                  {hasPhone ? (
+                    <div className="mp-actions">
+                      <a className="mp-act gold" href={`tel:+91${phone}`}><Phone size={15} />Call</a>
+                      <a className="mp-act" target="_blank" rel="noreferrer"
+                        href={`https://wa.me/91${phone}?text=${encodeURIComponent(`Hello ${m.name || ''}, connecting regarding your RCM business updates.`)}`}>
+                        <MessageCircle size={15} />WhatsApp
+                      </a>
+                      <button type="button" className="mp-act" onClick={copyPhone} aria-label={`Copy number ${phone}`}>
+                        {copiedPhone ? <Check size={15} /> : <Copy size={15} />}{copiedPhone ? 'Copied' : 'Copy'}
                       </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div style={{ fontSize: 12, color: COLORS.mu, marginTop: 10 }}>
-                  No new joinings recorded for the selected leg/month filter.
-                </div>
-              )}
-            </div>
+                      <span className="mp-phone">+91 {phone}</span>
+                    </div>
+                  ) : (
+                    <p className="mp-phone">No mobile number on record</p>
+                  )}
+                </section>
 
-            {memberPhone && (
-              <div style={{ display: 'flex', gap: 10 }}>
-                <a className="ll-btn" style={{ flex: 1 }} href={`tel:+${memberPhone}`}><Phone size={16} />Call</a>
-                <a className="ll-btn p" style={{ flex: 1, background: COLORS.green, borderColor: COLORS.green }} target="_blank" rel="noreferrer"
-                  href={`https://wa.me/${memberPhone}?text=${encodeURIComponent(`Hello ${selectedMember.name}, connecting regarding your business updates.`)}`}>
-                  <MessageCircle size={16} />WhatsApp
-                </a>
+                {history.length > 0 && (
+                  <section className="mp-sec">
+                    <div className="mp-head">
+                      <h3><TrendingUp size={16} />{history.length}-month Self PV</h3>
+                      <span className="mp-chip">{activeMonths}/{history.length} Active</span>
+                    </div>
+                    <ul className="mp-ledger">
+                      {history.map((h) => {
+                        const pv = num(h.self_pv);
+                        const amt = num(h.repurchase_amt) || num(h.amt);
+                        return (
+                          <li key={h.month_key} className={pv > 0 ? 'on' : ''}>
+                            <span>{formatMonthKeyLabel(h.month_key).replace(/\s+20/, " '")}</span>
+                            <span className="mp-amt">{amt > 0 ? `₹${formatNumber(amt)}` : ''}</span>
+                            <strong>{formatNumber(pv)} PV</strong>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    <div className="mp-total"><span>Total</span><strong>{formatNumber(historyPv)} PV</strong></div>
+                  </section>
+                )}
+
+                {details.length > 0 && (
+                  <section className="mp-sec">
+                    <div className="mp-head"><h3><Award size={16} />Distributor details</h3></div>
+                    <dl className="mp-details">
+                      {details.map((it) => (
+                        <div key={it.k}><dt>{it.k}</dt><dd>{it.v ?? 'Not available'}</dd></div>
+                      ))}
+                    </dl>
+                  </section>
+                )}
+
+                {legs.length > 0 && (
+                  <section className="mp-sec">
+                    <div className="mp-head"><h3><Users size={16} />Legs performance</h3></div>
+                    <div className="mp-legs">
+                      {legs.map((lg, i) => (
+                        <article key={lg.head_id || lg.leg || i} className="mp-leg">
+                          <div className="mp-line">
+                            <b>{lg.leg_type || `Leg ${lg.leg || String.fromCharCode(65 + i)}`}</b>
+                            <small>{formatNumber(lg.members || 0)} members</small>
+                          </div>
+                          {lg.head_name && <small>{lg.head_name}</small>}
+                          <div className="mp-line">
+                            <strong>{big(lg.pv)} PV</strong>
+                            <span>₹{big(lg.repurchase_amt)}</span>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                <section className="mp-sec">
+                  <div className="mp-head">
+                    <h3><Calendar size={16} />New joinings</h3>
+                    <span className="mp-chip">{formatNumber(joinings.length)} Shown</span>
+                  </div>
+                  <select className="mp-select" aria-label="Joining month filter" value={historyMonthFilter}
+                    onChange={(e) => setHistoryMonthFilter(e.target.value)}>
+                    <option value="all">All months</option>
+                    {(memberHistoryMonths || []).map((mh) => <option key={mh.key} value={mh.key}>{mh.label}</option>)}
+                  </select>
+                  <div className="mp-tabs">
+                    {(legTabs || []).map((t) => (
+                      <button key={t.id} type="button" aria-pressed={joiningLegTab === t.id} onClick={() => setJoiningLegTab(t.id)}>
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                  {joinings.length > 0 ? (
+                    <div className="mp-list">
+                      {joinings.map((j) => {
+                        const sponsor = formatPersonLabel(j.sponsor_name, j.sponsor_id);
+                        const proposer = formatPersonLabel(j.proposer_name, j.proposer_id);
+                        return (
+                          <button key={j.buyer_id} type="button" className="mp-join" onClick={() => openMemberDetails(j)}>
+                            <span className="mp-line"><b>{j.name}</b><em>{j.leg_type || 'New'}</em></span>
+                            <small>ID {j.buyer_id}{j.join_date ? `, ${j.join_date_source === 'discovered' ? 'detected' : 'joined'} ${formatJoinDate(j.join_date)}` : ''}</small>
+                            <small>{formatNumber(j.self_pv || 0)} PV, ₹{formatNumber(j.repurchase_amt || 0)}{j.mobile_no ? `, ${j.mobile_no}` : ''}</small>
+                            {sponsor && <small>Sponsor: {sponsor}</small>}
+                            {proposer && <small>Proposer: {proposer}</small>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="mp-empty">
+                      <Sparkles size={18} />
+                      <p>No joinings match these filters. Try another month or leg.</p>
+                    </div>
+                  )}
+                </section>
               </div>
-            )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       <SetupPendingModal info={setupPendingInfo} onClose={() => setSetupPendingInfo(null)} />
 

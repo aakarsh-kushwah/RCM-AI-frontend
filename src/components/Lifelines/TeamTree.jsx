@@ -979,7 +979,9 @@ export default function TreestructureUI({
   crawlRunning = false,
   refreshToken = 0,
   onClose,
-  onUnauthorized
+  onUnauthorized,
+  stepBackRef,
+  onDepthChange
 }) {
   const currentMonthKey = useMemo(() => getCurrentMonthKey(), []);
   const [internalMonthKey, setInternalMonthKey] = useState(() => controlledMonthKey || currentMonthKey);
@@ -1175,7 +1177,7 @@ export default function TreestructureUI({
       return {
         buyer_id: nid(scopedRoot),
         name: scopedRoot.name || `Associate #${nid(scopedRoot)}`,
-        photo_url: photoOf(scopedRoot),
+        photo_url: photoOf(scopedRoot) || rootInfo?.photo_url || null,
         max_pin: scopedRoot.max_pin || scopedRoot.highest_pin,
         curr_pin: scopedRoot.curr_pin,
         self_pv: getPv(scopedRoot),
@@ -1309,19 +1311,34 @@ export default function TreestructureUI({
     return () => clearTimeout(t);
   }, [notice]);
 
+  const openExplorer = useCallback((init) => setExplorer({ id: Date.now(), init }), []);
+  const closeExplorer = useCallback(() => { setExplorer(null); resetCrawler(); }, [resetCrawler]);
+
+  const handleStepBack = useCallback(() => {
+    if (member) { setMember(null); return true; }
+    if (explorer) { closeExplorer(); return true; }
+    if (nav.idx > 0) { setIdx(nav.idx - 1); return true; }
+    return false;
+  }, [member, explorer, closeExplorer, nav.idx, setIdx]);
+
+  useEffect(() => {
+    if (!stepBackRef) return undefined;
+    stepBackRef.current = handleStepBack;
+    return () => { if (stepBackRef) stepBackRef.current = null; };
+  }, [stepBackRef, handleStepBack]);
+
+  useEffect(() => {
+    onDepthChange?.(Boolean(member || explorer || nav.idx > 0));
+  }, [onDepthChange, member, explorer, nav.idx]);
+
   useEffect(() => {
     const onKey = (e) => {
       if (e.key !== 'Escape') return;
-      if (member) setMember(null);
-      else if (explorer) setExplorer(null);
-      else onClose();
+      if (!handleStepBack()) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [member, explorer, onClose]);
-
-  const openExplorer = useCallback((init) => setExplorer({ id: Date.now(), init }), []);
-  const closeExplorer = useCallback(() => { setExplorer(null); resetCrawler(); }, [resetCrawler]);
+  }, [handleStepBack, onClose]);
   const closeMember = useCallback(() => setMember(null), []);
   const dismissHint = useCallback(() => { setHintOn(false); store.set(HINT_KEY, '1'); }, []);
 
@@ -1358,7 +1375,7 @@ export default function TreestructureUI({
   return (
     <div className="tdt" style={{ '--slot': `${slot}px`, '--upw': `${upW}px` }}>
       <header className="tdt-top">
-        <button type="button" className="tdt-btn ic" onClick={onClose} aria-label="Close tree"><ArrowLeft size={18} /></button>
+        <button type="button" className="tdt-btn ic" onClick={() => { if (!handleStepBack()) onClose(); }} aria-label={nav.idx > 0 ? 'Go up one level' : 'Back'}><ArrowLeft size={18} /></button>
         <div className="tdt-brand"><BrandLogo tagline={false} /></div>
         <h2 className="tdt-title">{scopedRoot ? (scopedRoot.name || `ID ${scopedId}`) : 'Your Group'}</h2>
         {scopedRoot && typeof onResetScope === 'function' && (

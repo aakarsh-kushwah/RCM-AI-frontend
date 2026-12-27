@@ -906,7 +906,22 @@ const NotificationCenter = memo(function NotificationCenter({
                       }}
                     >
                       <span className="rp-ring">
-                        <span className="rp-avatar sm">{initialsOf(n.name, n.buyer_id)}</span>
+                        <span className="rp-avatar sm">
+                  {(n.photo_url || n.photoUrl) ? (
+                    <img
+                      src={n.photo_url || n.photoUrl}
+                      alt=""
+                      loading="lazy"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                        if (e.currentTarget.nextElementSibling) e.currentTarget.nextElementSibling.style.display = 'inline';
+                      }}
+                    />
+                  ) : null}
+                  <span style={{ display: (n.photo_url || n.photoUrl) ? 'none' : 'inline' }}>
+                    {initialsOf(n.name, n.buyer_id)}
+                  </span>
+                </span>
                         <span className="rp-ring-ic">
                           {isJoining ? (
                             <UserPlus size={10} />
@@ -1083,11 +1098,7 @@ function ReportRow({
           <span className="rp-nm-text" title={row.name}>
             {row.name || `Associate #${row.buyer_id}`}
           </span>
-          {isTop10 && (
-            <span className={`rp-badge top10${rank === 1 ? ' champion' : ''}`}>
-              <Trophy size={9} /> {rank === 1 ? 'TOP #1' : 'TOP 10'}
-            </span>
-          )}
+          {/* TOP 10 badge removed for cleaner mobile name visibility */}
           {active && isNew && (
             <span className="rp-badge new">
               <Sparkles size={10} /> NEW
@@ -1112,9 +1123,9 @@ function ReportRow({
         </div>
       </div>
 
-      <button type="button" className="rx-phone" aria-label={`Contact ${row.name || row.buyer_id}`}
-        onClick={(e) => { e.stopPropagation(); onPhone(item); }} onKeyDown={(e) => e.stopPropagation()}>
-        <Phone size={17} />
+      <button type="button" className="rx-phone" aria-label={`Open profile for ${row.name || row.buyer_id}`}
+        onClick={(e) => { e.stopPropagation(); onOpen?.(row); }} onKeyDown={(e) => e.stopPropagation()}>
+        <Phone size={15} strokeWidth={2.2} />
       </button>
 
       {active ? (
@@ -1270,33 +1281,180 @@ function ContactSheet({ item, onClose, ...rest }) {
   );
 }
 
-const __rxSteps = [100, 300, 500, 1000, 1500, 2500, 5000, 10000];
+void ContactSheet;
+const RCM_CLUBS = [
+  { key: 'all',     name: 'All Buyers',    sub: '',            min: 0,     maxExcl: 0,     tier: 'all' },
+  { key: 'c_1500',  name: '1,500+ PV',     sub: '1.5k–2.5k', min: 1500,  maxExcl: 2500,  tier: 'base' },
+  { key: 'c_2500',  name: 'Pre Diamond',   sub: '2,500+',      min: 2500,  maxExcl: 5000,  tier: 'pre' },
+  { key: 'c_5000',  name: 'Diamond',       sub: '5,000+',      min: 5000,  maxExcl: 10000, tier: 'dia' },
+  { key: 'c_10000', name: 'Super Diamond', sub: '10,000+',     min: 10000, maxExcl: 25000, tier: 'sdia' },
+  { key: 'c_25000', name: 'Star Diamond',  sub: '25,000+',     min: 25000, maxExcl: 50000, tier: 'star' },
+  { key: 'c_50000', name: 'Crown',         sub: '50,000+',     min: 50000, maxExcl: 0,     tier: 'crown' }
+];
+const CUSTOM_PV_QUICK = [100, 300, 500, 1000];
+const __rxSteps = [100, 300, 500, 1000, 1500, 2500, 5000, 10000, 25000, 50000];
 
-function PvBar({ value, onChange, count }) {
-  const [text, setText] = useState('');
-  const [slab, setSlab] = useState(false);
-  const apply = (min, isSlab = slab) =>
-    onChange({ min, max: isSlab && min ? __rxSteps.find((s) => s > min) || 0 : 0, asc: isSlab });
-  useEffect(() => {
-    if (!text) return undefined;
-    const t = setTimeout(() => apply(Number(text)), 350);
-    return () => clearTimeout(t);
-  }, [text, slab]); // eslint-disable-line react-hooks/exhaustive-deps
-  const pick = (n) => { setText(''); apply(n); };
+const getClubForPv = (pv) => {
+  const n = Number(pv) || 0;
+  if (n >= 50000) return RCM_CLUBS[6];
+  if (n >= 25000) return RCM_CLUBS[5];
+  if (n >= 10000) return RCM_CLUBS[4];
+  if (n >= 5000) return RCM_CLUBS[3];
+  if (n >= 2500) return RCM_CLUBS[2];
+  if (n >= 1500) return RCM_CLUBS[1];
+  return null;
+};
+
+function PvBar({ value, onChange, count, clubCounts }) {
+  const [customOpen, setCustomOpen] = useState(false);
+  const [minTxt, setMinTxt] = useState('');
+  const [maxTxt, setMaxTxt] = useState('');
+
+  const activeClubObj = useMemo(
+    () => RCM_CLUBS.find((c) => c.key === value.club) || null,
+    [value.club]
+  );
+
+  const pickClub = (club) => {
+    setCustomOpen(false);
+    setMinTxt('');
+    setMaxTxt('');
+    if (club.min === 0) {
+      onChange({ min: 0, max: 0, maxExcl: 0, asc: false, club: 'all' });
+    } else {
+      onChange({ min: club.min, max: 0, maxExcl: club.maxExcl || 0, asc: false, club: club.key });
+    }
+  };
+
+  const applyCustom = (rawMin, rawMax = '', forceExact = false) => {
+    const min = Math.max(0, Number(rawMin) || 0);
+    const max = Math.max(0, Number(rawMax) || 0);
+    if (!min) {
+      onChange({ min: 0, max: 0, maxExcl: 0, asc: false, club: 'all' });
+      return;
+    }
+    const matched = RCM_CLUBS.find((c) => c.min === min);
+    const nextCap = forceExact ? (__rxSteps.find((s) => s > min) || 0) : 0;
+    onChange({
+      min,
+      max: max > min ? max : 0,
+      maxExcl: max > min ? 0 : nextCap,
+      asc: value.asc,
+      club: matched && !max ? matched.key : 'custom'
+    });
+  };
+
+  const toggleSlabMode = () => {
+    if (!value.min) return;
+    const isExact = value.maxExcl > 0 || value.max > 0;
+    if (isExact) {
+      onChange({ ...value, max: 0, maxExcl: 0 });
+    } else {
+      const cap = activeClubObj?.maxExcl || __rxSteps.find((s) => s > value.min) || 0;
+      onChange({ ...value, max: 0, maxExcl: cap });
+    }
+  };
+
+  const rangeText = value.maxExcl
+    ? `${value.min.toLocaleString('en-IN')} – ${(value.maxExcl - 1).toLocaleString('en-IN')} PV`
+    : value.max
+      ? `${value.min.toLocaleString('en-IN')} – ${value.max.toLocaleString('en-IN')} PV`
+      : `${value.min.toLocaleString('en-IN')}+ PV`;
+
+  const canToggleExact = Boolean(value.min > 0 && (activeClubObj?.maxExcl || __rxSteps.find((s) => s > value.min)));
+  const isExactActive = value.maxExcl > 0 || value.max > 0;
+
   return (
-    <div className="rx-pv">
-      <div className="rx-chips">
-        {[0, ...__rxSteps].map((n) => (
-          <button type="button" key={n} aria-pressed={value.min === n} onClick={() => pick(n)}>{n ? `${n.toLocaleString('en-IN')}+` : 'All'}</button>
-        ))}
+    <div className="rx-pv rx-clubs-wrap">
+      <div className="rx-chips rx-club-strip" role="group" aria-label="Filter by RCM Club PV">
+        {RCM_CLUBS.map((c) => {
+          const isOn = c.min === 0 ? value.min === 0 : (value.club === c.key && value.min === c.min);
+          const cCount = clubCounts ? clubCounts[c.key] : null;
+          return (
+            <button
+              type="button"
+              key={c.key}
+              className={`rx-club-pill tier-${c.tier}${isOn ? ' on' : ''}`}
+              aria-pressed={isOn}
+              onClick={() => pickClub(c)}
+            >
+              <span className="rx-club-name">{c.name}</span>
+              {c.sub && c.key !== 'c_1500' && <span className="rx-club-sub">{c.sub}</span>}
+              {cCount !== null && cCount !== undefined && (
+                <span className="rx-club-cnt">{Number(cCount).toLocaleString('en-IN')}</span>
+              )}
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          className={`rx-club-pill tier-custom${customOpen || value.club === 'custom' ? ' on' : ''}`}
+          aria-expanded={customOpen}
+          onClick={() => setCustomOpen((v) => !v)}
+        >
+          <span className="rx-club-name">Custom PV</span>
+        </button>
       </div>
-      <div className="rx-row">
-        <input inputMode="numeric" value={text} placeholder="Filter by PV, e.g. 2500" aria-label="Filter by PV" onChange={(e) => { const v = e.target.value.replace(/\D/g, ''); setText(v); if (!v) apply(0); }} />
-        <button type="button" aria-pressed={slab} onClick={() => { setSlab(!slab); apply(value.min, !slab); }}>Slab</button>
-        {value.min > 0 && <button type="button" onClick={() => onChange({ ...value, asc: !value.asc })}>{value.asc ? 'Low → High' : 'High → Low'}</button>}
-      </div>
+
+      {customOpen && (
+        <div className="rx-custom-box">
+          <div className="rx-custom-quick">
+            <span className="rx-custom-lbl">Quick:</span>
+            {CUSTOM_PV_QUICK.map((n) => (
+              <button
+                type="button"
+                key={n}
+                className={`rx-qchip${value.min === n && value.club === 'custom' ? ' on' : ''}`}
+                onClick={() => { setMinTxt(String(n)); setMaxTxt(''); applyCustom(n, '', false); }}
+              >
+                {n}+ PV
+              </button>
+            ))}
+          </div>
+          <div className="rx-custom-inputs">
+            <input
+              inputMode="numeric"
+              value={minTxt}
+              placeholder="Min PV (e.g. 500)"
+              aria-label="Minimum PV"
+              onChange={(e) => setMinTxt(e.target.value.replace(/\D/g, ''))}
+              onKeyDown={(e) => { if (e.key === 'Enter') applyCustom(minTxt, maxTxt, false); }}
+            />
+            <span className="rx-dash">to</span>
+            <input
+              inputMode="numeric"
+              value={maxTxt}
+              placeholder="Max PV (optional)"
+              aria-label="Maximum PV"
+              onChange={(e) => setMaxTxt(e.target.value.replace(/\D/g, ''))}
+              onKeyDown={(e) => { if (e.key === 'Enter') applyCustom(minTxt, maxTxt, false); }}
+            />
+            <button type="button" className="rx-apply-btn" onClick={() => applyCustom(minTxt, maxTxt, false)}>Apply</button>
+          </div>
+        </div>
+      )}
+
       {value.min > 0 && (
-        <p role="status">{count.toLocaleString('en-IN')} buyers with {value.max ? `${value.min}–${value.max}` : `${value.min}+`} PV <button type="button" onClick={() => pick(0)}>Reset</button></p>
+        <div className="rx-active-bar" role="status">
+          <div className="rx-active-info">
+            <strong className="rx-active-title">
+              {activeClubObj && activeClubObj.min > 0 ? activeClubObj.name : 'Custom PV'}
+            </strong>
+            <span className="rx-active-range">{rangeText}</span>
+            <span className="rx-active-cnt">{count.toLocaleString('en-IN')} buyers</span>
+          </div>
+          <div className="rx-active-btns">
+            {canToggleExact && (
+              <button type="button" className={`rx-mini-btn${isExactActive ? ' on' : ''}`} onClick={toggleSlabMode}>
+                {isExactActive ? 'Exact Slab' : 'All Above'}
+              </button>
+            )}
+            <button type="button" className="rx-mini-btn" onClick={() => onChange({ ...value, asc: !value.asc })}>
+              {value.asc ? 'Low → High' : 'High → Low'}
+            </button>
+            <button type="button" className="rx-mini-btn reset" onClick={() => pickClub(RCM_CLUBS[0])}>Reset</button>
+          </div>
+        </div>
       )}
     </div>
   );
@@ -1338,12 +1496,14 @@ export default function ReportsTab({
   formatCompactIndian,
   formatMonthKeyLabel,
   onOpenMember,
-  onSessionExpired
+  onSessionExpired,
+  stepBackRef,
+  onSubStateChange
 }) {
   const [rows, setRows] = useState([]);
-  const [pvF, setPvF] = useState({ min: 0, max: 0, asc: false });
-  const [contact, setContact] = useState(null);
-  const closeContact = useCallback(() => setContact(null), []);
+  const [pvF, setPvF] = useState({ min: 0, max: 0, maxExcl: 0, asc: false, club: 'all' });
+  const [clubCounts, setClubCounts] = useState(null);
+  const [serverFilteredTotals, setServerFilteredTotals] = useState(null);
   const buyerRef = useRef(buyerId);
   buyerRef.current = buyerId;
   const [searchMatches, setSearchMatches] = useState(null);
@@ -1659,14 +1819,15 @@ export default function ReportsTab({
   const effectiveServerQuery = useMemo(() => {
     if (screenMode === 'terminated') return 'terminated';
     if (screenMode === 'inactive') return 'inactive';
-    if (pvF.min) return `pv >= ${pvF.min}${pvF.max ? ` and pv <= ${pvF.max}` : ''}`;
+    if (pvF.min) return `pv >= ${pvF.min}${pvF.maxExcl ? ` and pv < ${pvF.maxExcl}` : pvF.max ? ` and pv <= ${pvF.max}` : ''}`;
     return serverQuery || 'all';
-  }, [screenMode, serverQuery, pvF.min, pvF.max]);
+  }, [screenMode, serverQuery, pvF.min, pvF.max, pvF.maxExcl]);
 
   const cacheBucketKey = useMemo(() => {
     const leg = legFilter && legFilter !== 'all' ? String(legFilter).trim().toUpperCase() : 'ALL';
-    return `${buyerId}|${String(monthKey || '').trim()}|${screenMode}|${leg}|${effectiveServerQuery}`;
-  }, [buyerId, monthKey, screenMode, legFilter, effectiveServerQuery]);
+    const dir = screenMode === 'active' && pvF.min && pvF.asc ? 'asc' : 'desc';
+    return `${buyerId}|${String(monthKey || '').trim()}|${screenMode}|${leg}|${effectiveServerQuery}|${dir}`;
+  }, [buyerId, monthKey, screenMode, legFilter, effectiveServerQuery, pvF.min, pvF.asc]);
 
   const putRows = useCallback((list) => {
     rowsRef.current = list;
@@ -1733,6 +1894,12 @@ export default function ReportsTab({
         const cleanMonth = String(monthKey || '').trim();
         if (cleanMonth) params.set('monthKey', cleanMonth);
         if (legFilter && legFilter !== 'all') params.set('leg', String(legFilter).trim().toUpperCase());
+        if (screenMode === 'active' && pvF.min > 0) {
+          params.set('minPv', String(pvF.min));
+          if (pvF.maxExcl > 0) params.set('maxPvExcl', String(pvF.maxExcl));
+          else if (pvF.max > 0) params.set('maxPv', String(pvF.max));
+          params.set('sortDir', pvF.asc ? 'asc' : 'desc');
+        }
 
         const cleanRoot = String(apiRoot || '/api').replace(/\/+$/, '');
         const res = await fetchRetry(`${cleanRoot}/lifelines/assistant-query?${params.toString()}`, {
@@ -1794,6 +1961,12 @@ export default function ReportsTab({
         setConnectionBroken(false);
         setFetchError('');
         setAppendError('');
+        if (json.clubCounts && typeof json.clubCounts === 'object') {
+          setClubCounts(json.clubCounts);
+        }
+        if (!append) {
+          setServerFilteredTotals(json.filteredTotals && typeof json.filteredTotals === 'object' ? json.filteredTotals : null);
+        }
         if (json.legCounts && typeof json.legCounts === 'object') {
           setServerLegCounts({ key: `${buyerId}|${cleanMonth}`, legs: json.legCounts });
         }
@@ -1819,7 +1992,7 @@ export default function ReportsTab({
         }
       }
     },
-    [buyerId, monthKey, legFilter, effectiveServerQuery, cacheBucketKey, apiRoot, buildAuthHeaders, onSessionExpired, putRows]
+    [buyerId, monthKey, legFilter, screenMode, pvF.min, pvF.max, pvF.maxExcl, pvF.asc, effectiveServerQuery, cacheBucketKey, apiRoot, buildAuthHeaders, onSessionExpired, putRows]
   );
 
   const triggerLiveAlertCheck = useCallback(async () => {
@@ -2080,7 +2253,11 @@ export default function ReportsTab({
         const hasPurchase = d.pv > 0 || d.amt > 0;
         if (screenMode === 'active' ? !hasPurchase : hasPurchase) return false;
       }
-      if (screenMode === 'active' && pvF.min && (d.pv < pvF.min || (pvF.max && d.pv > pvF.max))) return false;
+      if (screenMode === 'active' && pvF.min) {
+        if (d.pv < pvF.min) return false;
+        if (pvF.maxExcl && d.pv >= pvF.maxExcl) return false;
+        if (!pvF.maxExcl && pvF.max && d.pv > pvF.max) return false;
+      }
       }
       if (legFilter !== 'all' && !matchesLeg(d.row, legFilter)) return false;
       if (localSearch) {
@@ -2153,18 +2330,46 @@ export default function ReportsTab({
   }, [loading, rows.length, hasMoreFromServer, appendError, loadNextPage]);
 
   const totals = useMemo(() => {
-    if (hasSearch || (screenMode === 'active' && pvF.min)) {
+    if (!hasSearch && screenMode === 'active' && pvF.min) {
+      if (serverFilteredTotals && serverFilteredTotals.pv !== undefined) {
+        return {
+          pv: toNum(serverFilteredTotals.pv),
+          amt: toNum(serverFilteredTotals.amt),
+          buyers: toNum(serverFilteredTotals.count ?? totalServerCount)
+        };
+      }
       let pv = 0;
       let amt = 0;
-      for (const d of viewRows) {
-        pv += d.pv;
-        amt += d.amt;
-      }
-      return { pv, amt, buyers: hasSearch ? viewRows.length : totalServerCount };
+      for (const d of viewRows) { pv += d.pv; amt += d.amt; }
+      return { pv, amt, buyers: totalServerCount };
+    }
+    if (hasSearch) {
+      let pv = 0;
+      let amt = 0;
+      for (const d of viewRows) { pv += d.pv; amt += d.amt; }
+      return { pv, amt, buyers: viewRows.length };
     }
     if (activeLegOption) return { pv: activeLegOption.pv, amt: activeLegOption.amt, buyers: activeLegOption.count };
     return { pv: 0, amt: 0, buyers: viewRows.length };
-  }, [viewRows, hasSearch, activeLegOption, pvF.min, screenMode, totalServerCount]);
+  }, [viewRows, hasSearch, activeLegOption, pvF.min, screenMode, totalServerCount, serverFilteredTotals]);
+
+  useEffect(() => {
+    if (!stepBackRef) return undefined;
+    stepBackRef.current = () => {
+      if (notifOpen) { closeNotif(); return true; }
+      if (monthOpen) { closeMonth(); return true; }
+      if (searchInput.trim()) { setSearchInput(''); return true; }
+      if (pvF.min > 0) { setPvF({ min: 0, max: 0, maxExcl: 0, asc: false, club: 'all' }); return true; }
+      if (legFilter !== 'all') { setLegFilter('all'); return true; }
+      if (screenMode !== 'active') { setScreenMode('active'); return true; }
+      return false;
+    };
+    return () => { if (stepBackRef) stepBackRef.current = null; };
+  }, [stepBackRef, notifOpen, closeNotif, monthOpen, closeMonth, searchInput, pvF.min, legFilter, screenMode]);
+
+  useEffect(() => {
+    onSubStateChange?.(Boolean(notifOpen || monthOpen || searchInput.trim() || pvF.min > 0 || legFilter !== 'all' || screenMode !== 'active'));
+  }, [onSubStateChange, notifOpen, monthOpen, searchInput, pvF.min, legFilter, screenMode]);
 
   /* ---------------- touch swipe between tabs ---------------- */
 
@@ -2300,11 +2505,43 @@ export default function ReportsTab({
         )}
       </div>
 
-      {screenMode === 'active' && !hasSearch && <PvBar value={pvF} onChange={setPvF} count={totalServerCount} />}
+      {/^[1-9]\d{1,5}$/.test(searchInput.trim()) && Number(searchInput.trim()) <= 200000 && (() => {
+        const typedPv = Number(searchInput.trim());
+        const club = getClubForPv(typedPv);
+        const cap = club ? club.maxExcl : (__rxSteps.find((s) => s > typedPv) || 0);
+        return (
+          <button
+            type="button"
+            className="rx-pv-nudge"
+            onClick={() => {
+              setSearchInput('');
+              setScreenMode('active');
+              setPvF({
+                min: typedPv,
+                max: 0,
+                maxExcl: club && club.min === typedPv ? club.maxExcl : cap,
+                asc: false,
+                club: club && club.min === typedPv ? club.key : 'custom'
+              });
+            }}
+          >
+            <Sparkles size={14} />
+            <span>
+              Filter buyers with <strong>{typedPv.toLocaleString('en-IN')}{cap ? `–${(cap - 1).toLocaleString('en-IN')}` : '+'} PV</strong>
+              {club && club.min === typedPv ? ` (${club.name})` : ''}
+            </span>
+            <ChevronRight size={15} />
+          </button>
+        );
+      })()}
+
+      {screenMode === 'active' && !hasSearch && (
+        <PvBar value={pvF} onChange={setPvF} count={totalServerCount} clubCounts={clubCounts} />
+      )}
 
       <div className="rp-sum">
         <div className="rp-sc hero" title={`${formatNumber(totals.pv)} PV`}>
-          <span className="k">{pvF.min && screenMode === 'active' ? 'PV in loaded rows' : 'Total PV'} · {formatMonthKeyLabel(monthKey)}</span>
+          <span className="k">{pvF.min && screenMode === 'active' ? 'Club Total PV' : 'Total PV'} · {formatMonthKeyLabel(monthKey)}</span>
           <span className="v">{formatCompactIndian(totals.pv, { compactFrom: 1e7 })}</span>
         </div>
         <div className="rp-sc">
@@ -2363,13 +2600,18 @@ export default function ReportsTab({
             )}
 
             {Array.isArray(searchMatches) ? viewRows.map((item, i) => (
-              <div key={item.row.buyer_id}>
-                <Row item={item} rank={i + 1} screenMode={item.term ? 'terminated' : item.pv > 0 || item.amt > 0 ? 'active' : 'inactive'}
-                  showFlag isTop10={false} onOpen={onOpenMember} onPhone={setContact}
-                  formatNumber={formatNumber} formatCompactIndian={formatCompactIndian} />
-                <MemberDetails row={item.row} api={{ buyerId, monthKey, apiRoot, headers: buildAuthHeaders, onSessionExpired }}
-                  auto={i < 8} onOpen={onOpenMember} fmt={formatNumber} />
-              </div>
+              <Row
+                key={item.row.buyer_id}
+                item={item}
+                rank={i + 1}
+                screenMode={item.term ? 'terminated' : item.pv > 0 || item.amt > 0 ? 'active' : 'inactive'}
+                showFlag
+                isTop10={false}
+                onOpen={onOpenMember}
+                onPhone={onOpenMember}
+                formatNumber={formatNumber}
+                formatCompactIndian={formatCompactIndian}
+              />
             )) : <VirtualRows
               onNearEnd={hasMoreFromServer && !appendError ? loadNextPage : undefined}
               items={viewRows}
@@ -2390,7 +2632,7 @@ export default function ReportsTab({
                     showFlag={showFlags}
                     isTop10={showTop10Showcase && i < 10 && item.pv > 0}
                     onOpen={onOpenMember}
-                    onPhone={setContact}
+                    onPhone={onOpenMember}
                     formatNumber={formatNumber}
                     formatCompactIndian={formatCompactIndian}
                   />
@@ -2435,10 +2677,6 @@ export default function ReportsTab({
       </div>
 
       <ToTop rootRef={rootRef} />
-      {contact && (
-        <ContactSheet item={contact} onClose={closeContact} fmt={formatNumber} onOpen={onOpenMember}
-          api={{ buyerId, monthKey, apiRoot, headers: buildAuthHeaders, onSessionExpired }} />
-      )}
 
       <MonthSheet
         open={monthOpen}

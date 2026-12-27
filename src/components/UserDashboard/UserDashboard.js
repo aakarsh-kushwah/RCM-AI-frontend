@@ -909,7 +909,27 @@ const UserDashboard = () => {
     const initial = firstName.charAt(0).toUpperCase();
     const role = user?.role === 'ADMIN' ? 'Admin' : isPremium ? 'Premium Partner' : 'Partner';
     const emailPhoto = useEmailPhoto(user?.email);
-    // Account photo first (Google etc.), then the photo linked to the email, else the first letter.
+    const rcmBuyerId = useMemo(() => {
+        const fromUser = user?.buyer_id || user?.buyerId || user?.rcm_buyer_id || user?.rcmBuyerId || user?.dist_no || '';
+        if (fromUser) return String(fromUser).replace(/\D/g, '');
+        try {
+            return String(localStorage.getItem('rcm_active_buyer_id') || localStorage.getItem('rcm_buyer_id') || '').replace(/\D/g, '');
+        } catch {
+            return '';
+        }
+    }, [user?.buyer_id, user?.buyerId, user?.rcm_buyer_id, user?.rcmBuyerId, user?.dist_no]);
+    const rcmAvatarUrl = useMemo(() => {
+        if (!rcmBuyerId) return '';
+        const raw = String(
+            process.env.REACT_APP_API_URL ||
+            process.env.REACT_APP_BACKEND_URL ||
+            process.env.REACT_APP_API_BASE_URL ||
+            ''
+        ).trim().replace(/\/+$/, '');
+        const apiRoot = raw ? (raw.endsWith('/api') ? raw : `${raw}/api`) : '/api';
+        return `${apiRoot}/lifelines/avatar/${rcmBuyerId}`;
+    }, [rcmBuyerId]);
+    // Account photo -> email photo -> RCM portal photo -> first letter.
     const photos = useMemo(() => {
         const list = [
             user?.user_image,
@@ -919,11 +939,12 @@ const UserDashboard = () => {
             user?.avatar,
             user?.profile_image,
             emailPhoto,
+            rcmAvatarUrl,
         ]
             .map((v) => (typeof v === 'string' ? v.trim() : ''))
             .filter(Boolean);
         return Array.from(new Set(list));
-    }, [user?.user_image, user?.photoURL, user?.photo_url, user?.picture, user?.avatar, user?.profile_image, emailPhoto]);
+    }, [user?.user_image, user?.photoURL, user?.photo_url, user?.picture, user?.avatar, user?.profile_image, emailPhoto, rcmAvatarUrl]);
     const appInstalledInMenu = docked && installed;
     const showInstallCard = !appInstalledInMenu;
 
