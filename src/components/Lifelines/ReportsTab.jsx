@@ -297,7 +297,14 @@ const sleep = (ms, signal) =>
 
 async function fetchRetry(url, opts) {
   for (let n = 0; ; n += 1) {
-    const res = await fetch(url, opts);
+    let res;
+    try {
+      res = await fetch(url, opts);
+    } catch (err) {
+      if (err?.name === 'AbortError' || opts?.signal?.aborted || n >= 2) throw err;
+      await sleep(350 * (n + 1), opts?.signal);
+      continue;
+    }
     if ((res.status !== 429 && res.status !== 503) || n >= 3) return res;
     const header = res.headers.get('Retry-After');
     const secs = Number(header);
@@ -1829,6 +1836,9 @@ export default function ReportsTab({
     return `${buyerId}|${String(monthKey || '').trim()}|${screenMode}|${leg}|${effectiveServerQuery}|${dir}`;
   }, [buyerId, monthKey, screenMode, legFilter, effectiveServerQuery, pvF.min, pvF.asc]);
 
+  const rowsBucketRef = useRef('');
+  const primaryPendingRef = useRef(false);
+
   const putRows = useCallback((list) => {
     rowsRef.current = list;
     setRows(list);
@@ -1854,6 +1864,19 @@ export default function ReportsTab({
       const bucketKey = cacheBucketKey;
       /* single flight: a background refresh never cancels a primary load */
       if (silent && inflightRef.current === bucketKey) return;
+      /* block stale/premature pagination calls before page-1 for this bucket has landed */
+      if (
+        append &&
+        (bucketKey !== bucketRef.current ||
+          rowsBucketRef.current !== bucketKey ||
+          rowsRef.current.length === 0 ||
+          primaryPendingRef.current ||
+          inflightRef.current === bucketKey)
+      ) {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+        return;
+      }
 
       const controller = new AbortController();
       const seqRef = append ? appendReqRef : reqRef;
@@ -1955,6 +1978,8 @@ export default function ReportsTab({
         writeSnapshot(bucketKey, value);
         nextPageRef.current = nextPage;
         nextCursorRef.current = nextCursor || '';
+        rowsBucketRef.current = bucketKey;
+        if (!append) primaryPendingRef.current = false;
         putRows(nextRows);
         setServerHasMore(hasMore);
         setTotalServerCount(count);
@@ -1987,6 +2012,7 @@ export default function ReportsTab({
             setLoadingMore(false);
           } else {
             inflightRef.current = '';
+            primaryPendingRef.current = false;
             setLoading(false);
           }
         }
@@ -2034,6 +2060,8 @@ export default function ReportsTab({
   loadMatrixRef.current = loadMatrix;
 
   useEffect(() => {
+    abortRef.current?.abort();
+    appendAbortRef.current?.abort();
     bucketRef.current = cacheBucketKey;
     inflightRef.current = '';
     setConnectionBroken(false);
@@ -2058,18 +2086,21 @@ export default function ReportsTab({
     }
     const hit = Array.isArray(cached?.rows) && cached.rows.length > 0;
     if (hit) cachePut(modeCacheRef.current, cacheBucketKey, cached);
+    rowsBucketRef.current = hit ? cacheBucketKey : '';
     putRows(hit ? cached.rows : []);
     setTotalServerCount(hit ? cached.count || 0 : 0);
-    setServerHasMore(hit ? cached.hasMore !== false : true);
+    setServerHasMore(hit ? cached.hasMore !== false : false);
     nextPageRef.current = (hit && Number(cached.nextPage)) || 2;
     nextCursorRef.current = (hit && cached.nextCursor) || '';
     setLoading(!hit);
 
     /* Always fetch fresh server data when restored from localStorage; skip only on very fresh in-memory hit */
     const fresh = fromMemory && hit && Date.now() - Number(cached.at || 0) < 4000;
-    const timer = fresh ? null : setTimeout(() => loadMatrixRef.current?.({ silent: hit }), 120);
+    primaryPendingRef.current = !fresh;
+    const timer = fresh ? null : setTimeout(() => loadMatrixRef.current?.({ silent: hit }), 60);
     return () => {
       clearTimeout(timer);
+      primaryPendingRef.current = false;
       abortRef.current?.abort();
       appendAbortRef.current?.abort();
     };
@@ -2303,31 +2334,37 @@ export default function ReportsTab({
   const hasMoreFromServer = serverHasMore && !connectionBroken && !hasSearch && rows.length > 0;
 
   const loadNextPage = useCallback(() => {
-    if (loading || loadingMoreRef.current || connectionBroken || !hasMoreFromServer) return;
+    if (
+      loading ||
+      loadingMoreRef.current ||
+      connectionBroken ||
+      !hasMoreFromServer ||
+      primaryPendingRef.current ||
+      inflightRef.current === cacheBucketKey ||
+      rowsBucketRef.current !== cacheBucketKey ||
+      rowsRef.current.length === 0
+    ) {
+      return;
+    }
     loadingMoreRef.current = true;
     setAppendError('');
     loadMatrix({ pageNum: nextPageRef.current, cursor: nextCursorRef.current, append: true });
-  }, [loading, connectionBroken, hasMoreFromServer, loadMatrix]);
+  }, [loading, connectionBroken, hasMoreFromServer, cacheBucketKey, loadMatrix]);
 
   useEffect(() => {
-    if (!hasMoreFromServer || connectionBroken || appendError || loadingMore) return undefined;
+    if (loading || !hasMoreFromServer || connectionBroken || appendError || loadingMore) return undefined;
+    if (rowsBucketRef.current !== cacheBucketKey || primaryPendingRef.current) return undefined;
     const node = sentinelRef.current;
     if (!node || typeof IntersectionObserver === 'undefined') return undefined;
     const obs = new IntersectionObserver(
       (entries) => {
         if (entries[0]?.isIntersecting && !loadingMoreRef.current) loadNextPage();
       },
-      { rootMargin: '1800px 0px' }
+      { rootMargin: '600px 0px' }
     );
     obs.observe(node);
     return () => obs.disconnect();
-  }, [hasMoreFromServer, connectionBroken, appendError, loadingMore, loadNextPage, viewRows.length]);
-
-  useEffect(() => {
-    if (loading || rows.length !== BATCH_SIZE || !hasMoreFromServer || appendError) return undefined;
-    const t = setTimeout(loadNextPage, 400);
-    return () => clearTimeout(t);
-  }, [loading, rows.length, hasMoreFromServer, appendError, loadNextPage]);
+  }, [loading, hasMoreFromServer, connectionBroken, appendError, loadingMore, cacheBucketKey, loadNextPage, viewRows.length]);
 
   const totals = useMemo(() => {
     if (!hasSearch && screenMode === 'active' && pvF.min) {

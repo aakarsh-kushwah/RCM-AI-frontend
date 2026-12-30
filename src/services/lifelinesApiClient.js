@@ -79,7 +79,7 @@ function createLifelinesApi(baseUrl = API_BASE, { onUnauthorized } = {}) {
         if (!response.ok) {
           if (response.status === 401) {
             const currentToken = getToken();
-            if (!token || currentToken === token) {
+            if ((token || '') === (currentToken || '')) {
               clearToken();
               if (typeof onUnauthorized === 'function') {
                 onUnauthorized();
@@ -95,7 +95,7 @@ function createLifelinesApi(baseUrl = API_BASE, { onUnauthorized } = {}) {
         return data;
       } catch (error) {
         const currentToken = getToken();
-        if (error?.status === 401 && (!token || currentToken === token) && typeof onUnauthorized === 'function') {
+        if (error?.status === 401 && (token || '') === (currentToken || '') && typeof onUnauthorized === 'function') {
           onUnauthorized();
         }
         throw error;

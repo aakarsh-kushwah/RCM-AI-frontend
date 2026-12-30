@@ -134,7 +134,7 @@ api.interceptors.response.use(
     const data = error?.response?.data;
     const cfg = error?.config || {};
     const currentToken = getLifelinesToken() || '';
-    const tokenMatches = !cfg.__tokenAtRequest || cfg.__tokenAtRequest === currentToken;
+    const tokenMatches = (cfg.__tokenAtRequest || '') === currentToken;
 
     const authLost =
       status === 401 &&
