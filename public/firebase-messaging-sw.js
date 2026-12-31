@@ -1,5 +1,5 @@
 // public/firebase-messaging-sw.js
-const PUSH_CACHE = 'td-push-assets-v3';
+const PUSH_CACHE = 'td-push-assets-v4';
 const PUSH_ASSETS = [
   '/icons/maskable-192.png',
   '/apple-touch-icon.png',
