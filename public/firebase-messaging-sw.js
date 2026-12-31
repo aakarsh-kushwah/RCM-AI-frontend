@@ -66,15 +66,12 @@ messaging.onBackgroundMessage(function(payload) {
     body: payload.notification?.body || payload.data?.body || 'You have a new message.',
     icon: '/rcm-logo-192.png',
     badge: '/badge-72x72.png',
-    image: payload.data?.imageUrl || undefined,
+    image: payload.data?.image || payload.data?.imageUrl || payload.notification?.image || undefined,
     data: {
       url: payload.data?.url || payload.notification?.click_action || '/dashboard',
       FCM_MSG: payload
     }
   };
 
-  if (!payload.notification) {
-    return self.registration.showNotification(notificationTitle, notificationOptions);
-  }
-  return Promise.resolve();
+  return self.registration.showNotification(notificationTitle, notificationOptions);
 });

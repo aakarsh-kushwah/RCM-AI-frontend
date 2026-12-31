@@ -1,3 +1,5 @@
+importScripts('/firebase-messaging-sw.js');
+
 /* ==========================================================================
    Team Dekho – service worker
    - Has a fetch handler (required by Chrome for installability).
@@ -7,7 +9,7 @@
    Bump VERSION to force every client to drop old caches.
    ========================================================================== */
 
-const VERSION = 'v3';
+const VERSION = 'v4';
 const SHELL_CACHE = `td-shell-${VERSION}`;
 const ASSET_CACHE = `td-assets-${VERSION}`;
 const SHELL_URLS = ['/', '/index.html', '/manifest.json'];
