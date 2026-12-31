@@ -1,104 +1,136 @@
 // public/firebase-messaging-sw.js
+const PUSH_CACHE = 'td-push-assets-v2';
+const PUSH_ASSETS = [
+  '/icons/maskable-192.png',
+  '/apple-touch-icon.png',
+  '/icons/td-badge-96.png',
+  '/icons/club-diamond-192.png',
+  '/icons/club-super-diamond-192.png',
+  '/icons/club-star-diamond-192.png',
+  '/icons/club-crown-192.png',
+];
 
-self.addEventListener('notificationclick', function(event) {
-  console.log('[firebase-messaging-sw.js] Notification click Received.', event);
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(PUSH_CACHE)
+      .then((cache) => Promise.allSettled(PUSH_ASSETS.map((u) => cache.add(u))))
+      .then(() => self.skipWaiting())
+  );
+});
 
-  event.notification.close(); 
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((k) => k.startsWith('td-push-assets-') && k !== PUSH_CACHE)
+            .map((k) => caches.delete(k))
+        )
+      )
+      .then(() => self.clients.claim())
+  );
+});
 
-  if (event.action === "dismiss") {
-    return;
+self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+  const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin) return;
+  const isPushAsset =
+    PUSH_ASSETS.includes(url.pathname) ||
+    url.pathname === '/teamdekho-badge.png';
+  if (!isPushAsset) return;
+
+  event.respondWith(
+    caches.match(event.request).then((cached) => {
+      if (cached) return cached;
+      return fetch(event.request).then((res) => {
+        if (res && res.ok) {
+          const copy = res.clone();
+          caches.open(PUSH_CACHE).then((c) => c.put(event.request, copy));
+        }
+        return res;
+      });
+    })
+  );
+});
+
+self.addEventListener('push', (event) => {
+  let payload = {};
+  if (event.data) {
+    try {
+      payload = event.data.json() || {};
+    } catch (_) {
+      payload = { data: { body: event.data.text() } };
+    }
   }
 
-  const payloadData = event.notification.data || {};
-  const fcmMessageData = payloadData.FCM_MSG?.data || {};
-  const fcmOptions = payloadData.FCM_MSG?.fcmOptions || {};
+  const data = payload.data || {};
+  const notif = payload.notification || {};
 
-  let targetUrl = payloadData.url || fcmMessageData.url || fcmOptions.link || "/dashboard";
+  const title = String(data.title || notif.title || 'TeamDekho').trim();
+  const body = String(data.body || notif.body || '').trim();
+  const targetUrl =
+    data.url ||
+    data.route ||
+    notif.click_action ||
+    payload.fcmOptions?.link ||
+    '/lifelines';
+
+  const fallbackTag = data.buyerId
+    ? 'td-' + data.buyerId + '-' + (data.clubTier || data.pv || 'alert')
+    : 'teamdekho-alert';
+
+  const options = {
+    body,
+    icon: data.icon || 'https://www.teamdekho.in/icons/maskable-192.png',
+    badge: data.badge || 'https://www.teamdekho.in/teamdekho-badge.png',
+    tag: data.tag || fallbackTag,
+    renotify: true,
+    requireInteraction: Boolean(data.clubTier || data.type === 'REPEAT_BILL'),
+    vibrate: [100, 50, 100, 50, 250],
+    actions: [{ action: 'view_report', title: 'View Report' }],
+    data: {
+      url: targetUrl,
+      FCM_MSG: payload,
+    },
+  };
+
+  // Only attach big banner if explicitly sent as an https URL
+  const rawImg = data.image || data.imageUrl || notif.image || '';
+  if (/^https:\/\//i.test(String(rawImg).trim())) {
+    options.image = String(rawImg).trim();
+  }
+
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  if (event.action === 'dismiss') return;
+
+  const payloadData = event.notification.data || {};
+  const fcmData = payloadData.FCM_MSG?.data || {};
+  const fcmOptions = payloadData.FCM_MSG?.fcmOptions || {};
+  let targetUrl =
+    payloadData.url || fcmData.url || fcmOptions.link || '/lifelines';
 
   if (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://')) {
     targetUrl = self.location.origin + targetUrl;
   }
 
   event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function(clientList) {
-      const currentOrigin = new URL(self.location.origin).origin;
-      for (let i = 0; i < clientList.length; i++) {
-        const client = clientList[i];
-        if (new URL(client.url).origin === currentOrigin) {
-          return client.focus().then(() => client.navigate(targetUrl));
-        }
-      }
-      if (clients.openWindow) {
-        return clients.openWindow(targetUrl);
-      }
-    })
-  );
-});
-
-importScripts('https://www.gstatic.com/firebasejs/9.0.0/firebase-app-compat.js');
-importScripts('https://www.gstatic.com/firebasejs/9.0.0/firebase-messaging-compat.js');
-
-const firebaseConfig = {
-  apiKey: "AIzaSyC9SKf-0yr2ROl5rN0xOGY8lfn_HBBZZ9o",
-  authDomain: "a-b-teamdekho.firebaseapp.com",
-  projectId: "a-b-teamdekho",
-  storageBucket: "a-b-teamdekho.firebasestorage.app",
-  messagingSenderId: "952427097308",
-  appId: "1:952427097308:web:ef02981317ffef0b179819",
-  measurementId: "G-5JS6KXEM0S"
-};
-
-firebase.initializeApp(firebaseConfig);
-const messaging = firebase.messaging();
-
-self.addEventListener('install', function(event) {
-  event.waitUntil(self.skipWaiting());
-});
-
-self.addEventListener('activate', function(event) {
-  event.waitUntil(self.clients.claim());
-});
-
-messaging.onBackgroundMessage(function(payload) {
-  const data = payload.data || {};
-  const notificationTitle = data.title || payload.notification?.title || 'TeamDekho';
-  const targetUrl = data.url || data.route || payload.notification?.click_action || '/lifelines';
-
-  const notificationOptions = {
-    body: data.body || payload.notification?.body || '',
-    icon: data.icon || 'https://www.teamdekho.in/icons/maskable-192.png',
-    badge: data.badge || 'https://www.teamdekho.in/icons/maskable-192.png',
-    ...(function() {
-      const rawImg = data.image || data.imageUrl || payload.notification?.image || '';
-      return /^https:\/\//i.test(String(rawImg).trim()) ? { image: String(rawImg).trim() } : {};
-    })(),
-    tag: data.tag || 'teamdekho-alert',
-    renotify: true,
-    requireInteraction: Boolean(data.clubTier),
-    vibrate: [100, 50, 100, 50, 250],
-    actions: [
-      { action: 'view_report', title: 'View Report' }
-    ],
-    data: {
-      url: targetUrl,
-      FCM_MSG: payload
-    }
-  };
-
-  return self.registration.showNotification(notificationTitle, notificationOptions);
-});
-
-self.addEventListener('notificationclick', function(event) {
-  event.notification.close();
-  const targetUrl = event.notification?.data?.url || '/lifelines';
-
-  event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function(clientList) {
-      for (const client of clientList) {
-        if ('focus' in client) {
-          client.navigate(targetUrl);
-          return client.focus();
-        }
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      const origin = self.location.origin;
+      for (const client of list) {
+        try {
+          if (new URL(client.url).origin === origin) {
+            if ('navigate' in client) {
+              return client.navigate(targetUrl).then(() => client.focus()).catch(() => client.focus());
+            }
+            return client.focus();
+          }
+        } catch (_) {}
       }
       if (clients.openWindow) {
         return clients.openWindow(targetUrl);
