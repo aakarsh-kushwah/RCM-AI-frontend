@@ -68,7 +68,10 @@ messaging.onBackgroundMessage(function(payload) {
     body: data.body || payload.notification?.body || '',
     icon: data.icon || 'https://www.teamdekho.in/icons/maskable-192.png',
     badge: data.badge || 'https://www.teamdekho.in/icons/maskable-192.png',
-    image: data.image || data.imageUrl || payload.notification?.image || undefined,
+    ...(function() {
+      const rawImg = data.image || data.imageUrl || payload.notification?.image || '';
+      return /^https:\/\//i.test(String(rawImg).trim()) ? { image: String(rawImg).trim() } : {};
+    })(),
     tag: data.tag || 'teamdekho-alert',
     renotify: true,
     requireInteraction: Boolean(data.clubTier),
