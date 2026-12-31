@@ -19,6 +19,7 @@ const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
 const PATHS = {
   sync: '/sync',
   logout: '/logout',
+  bindPushToken: '/bind-push-token',
   liveCheck: '/live-check',
   syncStatus: '/status',
   overview: '/overview',
@@ -212,10 +213,87 @@ function get(
 
 const enc = encodeURIComponent;
 
+const PUSH_TOKEN_KEY = 'rcm_push_token';
+const PUSH_BOUND_KEY = 'rcm_push_bound_state';
+const PUSH_REBIND_MS = 12 * 60 * 60 * 1000;
+
+export function getStoredPushToken() {
+  try {
+    const t = String(localStorage.getItem(PUSH_TOKEN_KEY) || '').trim();
+    return t.length >= 20 && t.length <= 512 ? t : '';
+  } catch {
+    return '';
+  }
+}
+
+export async function bindLifelinesPushToken(explicitToken = '', { force = false } = {}) {
+  const lifelinesToken = getLifelinesToken();
+  const fcmToken = String(explicitToken || getStoredPushToken() || '').trim();
+  if (!lifelinesToken || fcmToken.length < 20 || fcmToken.length > 512) {
+    return { skipped: true };
+  }
+
+  const tokenTail = fcmToken.slice(-16);
+  const sessionTail = String(lifelinesToken).slice(-16);
+  if (!force) {
+    try {
+      const raw = localStorage.getItem(PUSH_BOUND_KEY);
+      if (raw) {
+        const prev = JSON.parse(raw);
+        if (
+          prev &&
+          prev.tokenTail === tokenTail &&
+          prev.sessionTail === sessionTail &&
+          Date.now() - Number(prev.at || 0) < PUSH_REBIND_MS
+        ) {
+          return { skipped: true, cached: true };
+        }
+      }
+    } catch {}
+  }
+
+  try {
+    const res = await api.post(
+      PATHS.bindPushToken,
+      { fcmToken, platform: 'WEB' },
+      {
+        headers: { 'x-lifelines-token': lifelinesToken },
+        __noRetry: true,
+        __skipAuthRedirect: true
+      }
+    );
+    const data = res.data;
+    if (data?.success && data?.boundBuyerId) {
+      try {
+        localStorage.setItem(PUSH_TOKEN_KEY, fcmToken);
+        localStorage.setItem(
+          PUSH_BOUND_KEY,
+          JSON.stringify({
+            tokenTail,
+            sessionTail,
+            buyerId: String(data.boundBuyerId),
+            at: Date.now()
+          })
+        );
+      } catch {}
+    }
+    return data;
+  } catch (err) {
+    console.warn('[lifelines] Push token bind skipped:', err?.message || err);
+    return { skipped: true, error: err?.message || 'bind_failed' };
+  }
+}
+
 export async function syncLifelines(buyerId, password, opts = {}) {
+  const pushToken = getStoredPushToken();
   const res = await api.post(
     PATHS.sync,
-    { buyerId, password, ...(opts.email ? { email: opts.email } : {}) },
+    {
+      buyerId,
+      password,
+      ...(opts.email ? { email: opts.email } : {}),
+      ...(pushToken ? { fcmToken: pushToken, platform: 'WEB' } : {})
+    },
     { timeout: SYNC_TIMEOUT_MS, __noRetry: true, __skipAuthRedirect: true, signal: opts.signal }
   );
   const json = res.data;
@@ -223,16 +301,25 @@ export async function syncLifelines(buyerId, password, opts = {}) {
   if (json?.success && token) {
     setLifelinesToken(token);
     clearLifelinesCache();
+    if (pushToken) {
+      bindLifelinesPushToken(pushToken, { force: true }).catch(() => {});
+    }
   }
   return json;
 }
 
 export async function logoutLifelines() {
+  const pushToken = getStoredPushToken();
   try {
-    await api.post(PATHS.logout, {}, { __noRetry: true, __skipAuthRedirect: true });
+    await api.post(
+      PATHS.logout,
+      pushToken ? { fcmToken: pushToken } : {},
+      { __noRetry: true, __skipAuthRedirect: true }
+    );
   } finally {
     clearLifelinesToken();
     clearLifelinesCache();
+    try { localStorage.removeItem(PUSH_BOUND_KEY); } catch {}
   }
   return { success: true };
 }

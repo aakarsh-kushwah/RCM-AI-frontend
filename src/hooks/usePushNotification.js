@@ -8,6 +8,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getMessaging, getToken, deleteToken, onMessage, isSupported } from 'firebase/messaging';
+import { bindLifelinesPushToken } from '../components/Lifelines/lifelinesClient';
 
 // ============================================================
 // ⚙️ CONFIGURATION & CONSTANTS (Declared outside hook to prevent re-renders)
@@ -188,30 +189,47 @@ const usePushNotification = () => {
 
   // 3. Save Device Token to Backend
   const saveTokenToBackend = useCallback(async (token) => {
+    if (!token) return;
     const authToken = localStorage.getItem('accessToken');
-    if (!token || !authToken) return;
+    let savedAny = false;
 
-    try {
-      const response = await fetch(`${API_URL}/api/notifications/save-token`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({ token, platform: 'WEB' }),
-      });
+    if (authToken) {
+      try {
+        const response = await fetch(`${API_URL}/api/notifications/save-token`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({ token, platform: 'WEB' }),
+        });
 
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.message || `Server responded with status ${response.status}`);
+        if (!response.ok) {
+          const errorData = await response.json().catch(() => ({}));
+          throw new Error(errorData.message || `Server responded with status ${response.status}`);
+        }
+
+        savedAny = true;
+        console.log('Device successfully registered for push notifications');
+      } catch (e) {
+        console.error('Failed to save push notification token to backend:', e.message);
       }
+    }
 
+    // Bind directly to verified Lifeline session (works even without main email login)
+    try {
+      const bindRes = await bindLifelinesPushToken(token, { force: true });
+      if (bindRes?.success) {
+        savedAny = true;
+      }
+    } catch (e) {
+      console.warn('[FCM] Lifeline token bind skipped:', e?.message || e);
+    }
+
+    if (savedAny) {
       localStorage.setItem(TOKEN_STORAGE_KEY, token);
       localStorage.setItem(LAST_SYNC_KEY, Date.now().toString());
       setEnabled(true);
-      console.log('✅ Device successfully registered for push notifications');
-    } catch (e) {
-      console.error('❌ Failed to save push notification token to backend:', e.message);
     }
   }, []);
 
@@ -262,6 +280,7 @@ const usePushNotification = () => {
     // Skip network request if token was synced recently and belongs to current Firebase project
     if (storedToken && !isTokenStale && !needsProjectMigration) {
       setEnabled(true);
+      bindLifelinesPushToken(storedToken).catch(() => {});
       return;
     }
 
@@ -282,6 +301,7 @@ const usePushNotification = () => {
           await saveTokenToBackend(freshToken);
         } else {
           setEnabled(true);
+          bindLifelinesPushToken(freshToken).catch(() => {});
         }
       }
     } catch (error) {
@@ -349,6 +369,7 @@ const usePushNotification = () => {
         }
         localStorage.removeItem(TOKEN_STORAGE_KEY);
         localStorage.removeItem(LAST_SYNC_KEY);
+        localStorage.removeItem('rcm_push_bound_state');
         setEnabled(false);
       }
       showToast('Notifications disabled.', 'info');

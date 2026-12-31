@@ -134,7 +134,13 @@ function createLifelinesApi(baseUrl = API_BASE, { onUnauthorized } = {}) {
 const defaultApi = createLifelinesApi();
 
 const syncLifelines = async (buyerId, password) => {
-  const response = await defaultApi.post('/sync', { buyerId, password });
+  let pushToken = '';
+  try { pushToken = String(localStorage.getItem('rcm_push_token') || '').trim(); } catch {}
+  const response = await defaultApi.post('/sync', {
+    buyerId,
+    password,
+    ...(pushToken.length >= 20 && pushToken.length <= 512 ? { fcmToken: pushToken, platform: 'WEB' } : {})
+  });
   const token = response?.lifelinesToken || response?.token;
   if (response?.success && token) {
     setToken(token);
@@ -160,10 +166,17 @@ const clearLifelinesStorage = () => {
 };
 
 const logoutLifelines = async (payload = {}) => {
+  let pushToken = '';
+  try { pushToken = String(localStorage.getItem('rcm_push_token') || '').trim(); } catch {}
+  const body = {
+    ...(payload || {}),
+    ...(pushToken.length >= 20 && pushToken.length <= 512 ? { fcmToken: pushToken } : {})
+  };
   try {
-    return await defaultApi.post('/logout', payload || {});
+    return await defaultApi.post('/logout', body);
   } finally {
     clearLifelinesStorage();
+    try { localStorage.removeItem('rcm_push_bound_state'); } catch {}
   }
 };
 
