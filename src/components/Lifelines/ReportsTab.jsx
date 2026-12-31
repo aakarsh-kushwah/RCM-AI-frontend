@@ -13,7 +13,7 @@ const CRAWL_POLL_MS = 25000;
 const ALERTS_POLL_MS = 30000;
 const SCREEN_MODES = ['active', 'inactive', 'terminated'];
 const NOTIF_STORAGE_PREFIX = 'rcm_purchase_notifs_v3_';
-const MAX_NOTIFS = 150;
+const MAX_NOTIFS = 500;
 const NOTIF_PAGE = 40;
 const TAG_PRIORITY = { JOINING: 0, REACTIVATED: 1, NEW: 2, REPEAT: 3, UPDATED: 4 };
 

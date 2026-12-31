@@ -17,6 +17,7 @@ import UserProtectedRoute from './components/UserProtectedRoute';
 import NotificationPermissionModal from './components/NotificationPermissionModal'; // Import the new modal
 import { useAuth } from './context/AuthContext';
 import usePushNotification from './hooks/usePushNotification';
+import { bindLifelinesPushToken, getLifelinesToken, getStoredPushToken } from './components/Lifelines/lifelinesClient';
 import ScrollToTop from './utils/ScrollToTop';
 
 // ============================================================================
@@ -173,6 +174,7 @@ function App() {
         disable,
     } = usePushNotification();
     const [showPermissionModal, setShowPermissionModal] = useState(false);
+    const [pushDebugMsg, setPushDebugMsg] = useState('');
 
     useEffect(() => {
         const handleOffline = () => setIsOffline(true);
@@ -198,7 +200,8 @@ function App() {
     useEffect(() => {
       const modalDismissedForSession = sessionStorage.getItem('notification_permission_modal_dismissed');
       // Only show if supported, permission is 'default', user is logged in, and not dismissed for session
-      if (supported && permission === 'default' && user && !modalDismissedForSession) {
+      const hasLifelinesSession = Boolean(getLifelinesToken());
+      if (supported && permission === 'default' && (user || hasLifelinesSession) && !modalDismissedForSession) {
         // Add a small delay for better UX after login/load
         const timer = setTimeout(() => {
           setShowPermissionModal(true);
@@ -207,12 +210,70 @@ function App() {
       } else {
         setShowPermissionModal(false);
       }
-    }, [supported, permission, user]);
+    }, [supported, permission, user, location.pathname]);
 
 
     return (
         <RouteErrorBoundary>
             <ScrollToTop />
+            {typeof window !== 'undefined' && new URLSearchParams(location.search).get('pushdebug') === '1' && (
+                <div style={{
+                    position: 'fixed',
+                    right: 10,
+                    bottom: 72,
+                    zIndex: 99999,
+                    background: '#0f172a',
+                    color: '#e2e8f0',
+                    border: '1px solid #38bdf8',
+                    borderRadius: 10,
+                    padding: '10px 12px',
+                    fontSize: 12,
+                    maxWidth: 290,
+                    boxShadow: '0 8px 24px rgba(0,0,0,0.35)',
+                    lineHeight: 1.45,
+                }}>
+                    <div><strong>Push Debug</strong> ({window.location.host})</div>
+                    <div>supported: {String(supported)} | perm: {permission} | enabled: {String(enabled)}</div>
+                    <div>fcm: {getStoredPushToken() ? 'YES (..' + getStoredPushToken().slice(-6) + ')' : 'NO'} | lf: {getLifelinesToken() ? 'YES (..' + getLifelinesToken().slice(-6) + ')' : 'NO'}</div>
+                    <button
+                        type="button"
+                        disabled={loading}
+                        onClick={async () => {
+                            try {
+                                setPushDebugMsg('binding...');
+                                if (permission !== 'granted' || !getStoredPushToken()) {
+                                    await enable();
+                                }
+                                const fcm = getStoredPushToken();
+                                const lf = getLifelinesToken();
+                                if (!lf) { setPushDebugMsg('ERR: NO LIFELINES TOKEN (login again)'); return; }
+                                if (!fcm) { setPushDebugMsg('ERR: NO FCM TOKEN (perm=' + (typeof Notification !== 'undefined' ? Notification.permission : 'n/a') + ')'); return; }
+                                const res = await bindLifelinesPushToken(fcm, { force: true });
+                                setPushDebugMsg(JSON.stringify(res));
+                            } catch (e) {
+                                setPushDebugMsg('ERR: ' + (e?.message || e));
+                            }
+                        }}
+                        style={{
+                            marginTop: 6,
+                            background: '#0284c7',
+                            color: '#fff',
+                            border: 'none',
+                            borderRadius: 6,
+                            padding: '5px 10px',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                        }}
+                    >
+                        {loading ? 'Wait...' : 'Bind Now'}
+                    </button>
+                    {pushDebugMsg && (
+                        <div style={{ marginTop: 6, wordBreak: 'break-word', color: '#7dd3fc' }}>
+                            {pushDebugMsg}
+                        </div>
+                    )}
+                </div>
+            )}
 
             {/* 🔴 Non-intrusive Offline Indicator */}
             {isOffline && (
