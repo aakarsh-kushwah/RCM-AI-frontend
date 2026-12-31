@@ -66,8 +66,8 @@ messaging.onBackgroundMessage(function(payload) {
 
   const notificationOptions = {
     body: data.body || payload.notification?.body || '',
-    icon: data.icon || 'https://www.teamdekho.in/maskable-192.png',
-    badge: data.badge || 'https://www.teamdekho.in/favicon-32.png',
+    icon: data.icon || 'https://www.teamdekho.in/icons/maskable-192.png',
+    badge: data.badge || 'https://www.teamdekho.in/icons/maskable-192.png',
     image: data.image || data.imageUrl || payload.notification?.image || undefined,
     tag: data.tag || 'teamdekho-alert',
     renotify: true,
