@@ -60,18 +60,46 @@ self.addEventListener('activate', function(event) {
 });
 
 messaging.onBackgroundMessage(function(payload) {
-  console.log('[firebase-messaging-sw.js] Received background message.', payload);
-  const notificationTitle = payload.notification?.title || payload.data?.title || 'New Notification';
+  const data = payload.data || {};
+  const notificationTitle = data.title || payload.notification?.title || 'TeamDekho';
+  const targetUrl = data.url || data.route || payload.notification?.click_action || '/lifelines';
+
   const notificationOptions = {
-    body: payload.notification?.body || payload.data?.body || 'You have a new message.',
-    icon: '/rcm-logo-192.png',
-    badge: '/badge-72x72.png',
-    image: payload.data?.image || payload.data?.imageUrl || payload.notification?.image || undefined,
+    body: data.body || payload.notification?.body || '',
+    icon: data.icon || 'https://www.teamdekho.in/maskable-192.png',
+    badge: data.badge || 'https://www.teamdekho.in/favicon-32.png',
+    image: data.image || data.imageUrl || payload.notification?.image || undefined,
+    tag: data.tag || 'teamdekho-alert',
+    renotify: true,
+    requireInteraction: Boolean(data.clubTier),
+    vibrate: [100, 50, 100, 50, 250],
+    actions: [
+      { action: 'view_report', title: 'View Report' }
+    ],
     data: {
-      url: payload.data?.url || payload.notification?.click_action || '/dashboard',
+      url: targetUrl,
       FCM_MSG: payload
     }
   };
 
   return self.registration.showNotification(notificationTitle, notificationOptions);
+});
+
+self.addEventListener('notificationclick', function(event) {
+  event.notification.close();
+  const targetUrl = event.notification?.data?.url || '/lifelines';
+
+  event.waitUntil(
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function(clientList) {
+      for (const client of clientList) {
+        if ('focus' in client) {
+          client.navigate(targetUrl);
+          return client.focus();
+        }
+      }
+      if (clients.openWindow) {
+        return clients.openWindow(targetUrl);
+      }
+    })
+  );
 });
