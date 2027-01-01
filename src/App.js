@@ -116,6 +116,7 @@ const ChatWindow = lazyRetry(() => import('./components/chatbot/ChatWindow'));
 const VoiceCallPage = lazyRetry(() => import('./components/chatbot/VoiceCall'));
 const DailyReport = lazyRetry(() => import('./components/DailyReport/DailyReport'));
 const LifelinesPage = lazyRetry(() => import('./components/Lifelines/LifelinesPage'));
+const BusinessInsightsPage = lazyRetry(() => import('./components/BusinessInsights/BusinessInsightsPage'));
 
 // ============================================================================
 // 🔒 SUBSCRIPTION PROTECTION HOC
@@ -348,6 +349,15 @@ function App() {
                         element={
                             <UserProtectedRoute>
                                 <LifelinesPage />
+                            </UserProtectedRoute>
+                        }
+                    />
+
+                    <Route
+                        path="/business-insights"
+                        element={
+                            <UserProtectedRoute>
+                                <BusinessInsightsPage />
                             </UserProtectedRoute>
                         }
                     />

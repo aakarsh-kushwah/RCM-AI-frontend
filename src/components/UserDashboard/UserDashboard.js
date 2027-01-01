@@ -46,6 +46,7 @@ import './UserDashboard.css';
 
 const FEATURES = {
     lifelines: true,   // LIVE
+    insights: true,    // LIVE
     assistant: false,  // coming soon
     meeting: false,    // coming soon
     shorts: false,     // coming soon
@@ -1196,6 +1197,34 @@ const UserDashboard = () => {
 
                     {/* Live feature: always on top */}
                     {FEATURES.lifelines && <LifelinesCard />}
+                    {FEATURES.insights && (
+                        <Link
+                            to="/business-insights"
+                            className="tdud-life"
+                            data-spot
+                            data-reveal
+                            style={{ '--i': 2, marginTop: 12 }}
+                            aria-label="Open Business Insights: 12-month PV, brand spend, KYC and closing timer"
+                        >
+                            <span className="tdud-life-tile">
+                                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M3 3v18h18" />
+                                    <rect x="7" y="10" width="3" height="7" rx="1" />
+                                    <rect x="12" y="6" width="3" height="11" rx="1" />
+                                    <rect x="17" y="13" width="3" height="4" rx="1" />
+                                </svg>
+                            </span>
+                            <span className="tdud-life-copy">
+                                <span className="tdud-life-kicker"><i className="tdud-live-dot" /> Smart analytics</span>
+                                <span className="tdud-life-title">Business Insights</span>
+                                <span className="tdud-life-sub">12-month PV &amp; spend chart, brand filter, KYC status &amp; closing timer.</span>
+                            </span>
+                            <span className="tdud-life-cta">
+                                <span>Open Insights</span>
+                                <ArrowUpRight size={17} strokeWidth={2.2} />
+                            </span>
+                        </Link>
+                    )}
 
                     {showInstallCard && (
                         <InstallCard
