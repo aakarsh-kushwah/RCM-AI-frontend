@@ -251,6 +251,27 @@ const Avatar = memo(function Avatar({ name, id, photoUrl, color, size = 56, font
 });
 
 function MonthYearPicker({ selectedYear, setSelectedYear, selectedMonth, setSelectedMonth, years, compact = false }) {
+  const handlePrevMonth = () => {
+    const y = Number(selectedYear);
+    const m = Number(selectedMonth);
+    if (m <= 1) {
+      setSelectedYear(String(y - 1));
+      setSelectedMonth('12');
+    } else {
+      setSelectedYear(String(y));
+      setSelectedMonth(String(m - 1).padStart(2, '0'));
+    }
+  };
+  const handleMonthChange = (nextMonth) => {
+    const now = new Date();
+    const curY = now.getFullYear();
+    const curM = now.getMonth() + 1;
+    const selY = Number(selectedYear);
+    if (selY === curY && Number(nextMonth) > curM) {
+      setSelectedYear(String(curY - 1));
+    }
+    setSelectedMonth(nextMonth);
+  };
   const h = compact ? 36 : 40;
   const fs = compact ? 12.5 : 13;
   return (
@@ -260,7 +281,7 @@ function MonthYearPicker({ selectedYear, setSelectedYear, selectedMonth, setSele
         aria-label="Month"
         style={{ width: compact ? 104 : 124, height: h, fontSize: fs, padding: '0 8px', fontWeight: 700 }}
         value={selectedMonth}
-        onChange={(e) => setSelectedMonth(e.target.value)}
+        onChange={(e) => handleMonthChange(e.target.value)}
       >
         {Array.from({ length: 12 }, (_, i) => {
           const m = String(i + 1).padStart(2, '0');
